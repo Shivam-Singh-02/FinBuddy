@@ -5,6 +5,7 @@ import { ApiError } from "../api/client";
 import { fetchAccounts, fetchDashboardSummary, fetchDashboardTrend, fetchInvestments } from "../api/finance";
 import type { Account, DashboardSummary, DashboardTrend, Investment, Period } from "../api/types";
 import { SummaryCard } from "../components/SummaryCard";
+import { InvestmentMixDonut } from "../components/InvestmentMixDonut";
 import { TrendChart } from "../components/TrendChart";
 import { AppShell } from "../layouts/AppShell";
 import { useAuth } from "../contexts/AuthContext";
@@ -46,17 +47,26 @@ export function DashboardPage() {
     <AppShell title="Overview" description={`A clear snapshot of your finances${user?.full_name ? `, ${user.full_name.split(" ")[0]}` : ""}.`}>
       {error ? <div className="alert-banner" role="alert">{error}</div> : null}
       {isLoading || !summary || !trend ? <div className="loading-card">Loading your financial snapshot…</div> : <>
-        <section className="net-worth-banner">
-          <div><span className="eyebrow">Total net worth</span><strong>{formatCurrency(summary.net_worth)}</strong><span className="net-worth-caption">Cash, investments, and long-term savings</span></div>
-          <div className="period-control"><label htmlFor="overview-period">Show trend</label><select id="overview-period" value={period} onChange={(event) => setPeriod(event.target.value as Period)}><option value="weekly">Weekly</option><option value="monthly">Monthly</option></select></div>
+        <section className="overview-lead-grid">
+          <div className="net-worth-banner">
+            <div className="net-worth-copy"><span className="eyebrow">Your financial position</span><strong>{formatCurrency(summary.net_worth)}</strong><span className="net-worth-caption">Cash, investments, and long-term savings</span></div>
+            <div className="net-worth-aside"><span className="overview-status"><span /> Portfolio snapshot</span><Link to="/accounts" className="net-worth-link">Update balances <span aria-hidden="true">→</span></Link></div>
+          </div>
+          <section className="summary-grid overview-metrics">
+            <SummaryCard label="Cash accounts" value={summary.cash_total} accent="slate" subtitle={`${accounts.length} accounts tracked`} />
+            <SummaryCard label="Investments" value={summary.investment_current_total} accent="teal" subtitle={`${investments.length} investment groups`} />
+            <SummaryCard label="Long-term savings" value={summary.vlti_current_total} accent="amber" subtitle="PF, NPS, and other long-term holdings" />
+            <SummaryCard label="Investment gain / loss" value={summary.gain_loss} accent={summary.gain_loss >= 0 ? "green" : "red"} subtitle={`Against ${formatCurrency(summary.investment_principal_total)} principal`} />
+          </section>
         </section>
-        <section className="summary-grid overview-metrics">
-          <SummaryCard label="Cash accounts" value={summary.cash_total} accent="slate" subtitle={`${accounts.length} accounts tracked`} />
-          <SummaryCard label="Investments" value={summary.investment_current_total} accent="teal" subtitle={`${investments.length} investment groups`} />
-          <SummaryCard label="Long-term savings" value={summary.vlti_current_total} accent="amber" subtitle="PF, NPS, and other long-term holdings" />
-          <SummaryCard label="Investment gain / loss" value={summary.gain_loss} accent={summary.gain_loss >= 0 ? "green" : "red"} subtitle={`Against ${formatCurrency(summary.investment_principal_total)} principal`} />
+        <section className="overview-analysis-grid">
+          <TrendChart trend={trend} period={period} onPeriodChange={setPeriod} />
+          <div className="panel allocation-panel">
+            <div className="section-heading"><div><span className="eyebrow">Portfolio composition</span><h2>Investment mix</h2></div></div>
+            <p className="allocation-intro">Current value grouped by investment category.</p>
+            <InvestmentMixDonut investments={investments} />
+          </div>
         </section>
-        <TrendChart trend={trend} />
         <section className="overview-lower-grid">
           <div className="panel quick-actions-panel"><div className="panel-heading"><div><span className="eyebrow">Shortcuts</span><h3>Manage your money</h3></div></div><div className="shortcut-list">
             <Link to="/credit-cards"><span className="shortcut-icon">▤</span><span><strong>Credit cards</strong><small>Upload statements and review spending</small></span><span aria-hidden="true">→</span></Link>
