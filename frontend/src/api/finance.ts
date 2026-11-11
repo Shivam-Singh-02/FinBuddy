@@ -37,6 +37,10 @@ export function createAccount(token: string, payload: CreateAccountPayload) {
   });
 }
 
+export function deleteAccount(token: string, accountId: string) {
+  return apiRequest<void>(`/accounts/${accountId}`, { method: "DELETE", token });
+}
+
 export function addAccountEntry(token: string, accountId: string, payload: AddAccountEntryPayload) {
   return apiRequest<AccountEntry>(`/accounts/${accountId}/entries`, {
     method: "POST",
@@ -55,6 +59,10 @@ export function createInvestment(token: string, payload: CreateInvestmentPayload
     body: JSON.stringify(payload),
     token,
   });
+}
+
+export function deleteInvestment(token: string, investmentId: string) {
+  return apiRequest<void>(`/investments/${investmentId}`, { method: "DELETE", token });
 }
 
 export function addInvestmentEntry(

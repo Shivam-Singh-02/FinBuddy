@@ -13,6 +13,7 @@ interface InvestmentSectionProps {
   isBusy: boolean;
   onCreateInvestment: (payload: CreateInvestmentPayload) => Promise<void>;
   onAddEntry: (investmentId: string, payload: AddInvestmentEntryPayload) => Promise<void>;
+  onDeleteInvestment: (investmentId: string) => Promise<void>;
 }
 
 const INVESTMENT_CATEGORIES = [
@@ -40,6 +41,7 @@ export function InvestmentSection({
   isBusy,
   onCreateInvestment,
   onAddEntry,
+  onDeleteInvestment,
 }: InvestmentSectionProps) {
   const [form, setForm] = useState(initialInvestmentForm);
   const [entryFormById, setEntryFormById] = useState<
@@ -162,9 +164,14 @@ export function InvestmentSection({
                   <h4>{investment.name}</h4>
                   <p>{investment.category}</p>
                 </div>
-                <div className="asset-amount">
-                  <strong>{formatCurrency(investment.latest_current_value)}</strong>
-                  <span>{formatDate(investment.latest_valuation_date)}</span>
+                <div className="asset-card-actions">
+                  <div className="asset-amount">
+                    <strong>{formatCurrency(investment.latest_current_value)}</strong>
+                    <span>{formatDate(investment.latest_valuation_date)}</span>
+                  </div>
+                  <button className="danger-button" type="button" onClick={() => void onDeleteInvestment(investment.id)} disabled={isBusy}>
+                    Remove
+                  </button>
                 </div>
               </div>
 

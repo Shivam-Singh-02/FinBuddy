@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { ApiError } from "../api/client";
-import { addAccountEntry, createAccount, fetchAccounts } from "../api/finance";
+import { addAccountEntry, createAccount, deleteAccount, fetchAccounts } from "../api/finance";
 import type { Account, AddAccountEntryPayload, CreateAccountPayload } from "../api/types";
 import { AccountSection } from "../components/AccountSection";
 import { AppShell } from "../layouts/AppShell";
@@ -24,5 +24,12 @@ export function AccountsPage() {
     if (!token) return; setBusy(true); setError("");
     try { await addAccountEntry(token, id, payload); await load(); } catch (value) { setError(value instanceof ApiError ? value.message : "Unable to save the balance snapshot."); } finally { setBusy(false); }
   }
-  return <AppShell title="Accounts" description="Track your bank balances over time."><div className="workspace-intro"><span className="workspace-count">{accounts.length} {accounts.length === 1 ? "account" : "accounts"}</span><span>Update a balance whenever you want a fresh snapshot.</span></div>{error ? <div className="alert-banner" role="alert">{error}</div> : null}<AccountSection accounts={accounts} isBusy={busy} onCreateAccount={create} onAddEntry={addEntry} /></AppShell>;
+  async function removeAccount(accountId: string) {
+    if (!token) return;
+    const account = accounts.find((item) => item.id === accountId);
+    if (!account || !window.confirm(`Remove ${account.account_name}? This will permanently delete the account and all its balance snapshots.`)) return;
+    setBusy(true); setError("");
+    try { await deleteAccount(token, accountId); await load(); } catch (value) { setError(value instanceof ApiError ? value.message : "Unable to remove the account."); } finally { setBusy(false); }
+  }
+  return <AppShell title="Accounts" description="Track your bank balances over time."><div className="workspace-intro"><span className="workspace-count">{accounts.length} {accounts.length === 1 ? "account" : "accounts"}</span><span>Update a balance whenever you want a fresh snapshot.</span></div>{error ? <div className="alert-banner" role="alert">{error}</div> : null}<AccountSection accounts={accounts} isBusy={busy} onCreateAccount={create} onAddEntry={addEntry} onDeleteAccount={removeAccount} /></AppShell>;
 }

@@ -2,7 +2,7 @@ from collections import defaultdict
 from datetime import datetime, time, timezone
 
 from bson import ObjectId
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 
 from app.core.security import get_current_user
 from app.db.database import get_database
@@ -147,6 +147,16 @@ async def create_account(payload: AccountCreate, current_user=Depends(get_curren
     )
 
 
+@router.delete("/accounts/{account_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_account(account_id: str, current_user=Depends(get_current_user)) -> Response:
+    user_id = current_user["_id"]
+    account = await _ensure_account(account_id, user_id)
+    db = get_database()
+    await db.account_entries.delete_many({"user_id": user_id, "account_id": account["_id"]})
+    await db.accounts.delete_one({"_id": account["_id"], "user_id": user_id})
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 @router.get("/accounts/{account_id}/entries", response_model=list[AccountBalanceEntryResponse])
 async def list_account_entries(account_id: str, current_user=Depends(get_current_user)) -> list[AccountBalanceEntryResponse]:
     user_id = current_user["_id"]
@@ -264,6 +274,16 @@ async def create_investment(payload: InvestmentCreate, current_user=Depends(get_
         latest_valuation_date=payload.valuation_date,
         recent_entries=[_serialize_investment_entry(entry_document)],
     )
+
+
+@router.delete("/investments/{investment_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_investment(investment_id: str, current_user=Depends(get_current_user)) -> Response:
+    user_id = current_user["_id"]
+    investment = await _ensure_investment(investment_id, user_id)
+    db = get_database()
+    await db.investment_entries.delete_many({"user_id": user_id, "investment_id": investment["_id"]})
+    await db.investments.delete_one({"_id": investment["_id"], "user_id": user_id})
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/investments/{investment_id}/entries", response_model=list[InvestmentValuationEntryResponse])

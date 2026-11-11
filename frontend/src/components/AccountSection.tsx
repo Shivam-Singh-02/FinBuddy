@@ -9,6 +9,7 @@ interface AccountSectionProps {
   isBusy: boolean;
   onCreateAccount: (payload: CreateAccountPayload) => Promise<void>;
   onAddEntry: (accountId: string, payload: AddAccountEntryPayload) => Promise<void>;
+  onDeleteAccount: (accountId: string) => Promise<void>;
 }
 
 const initialAccountForm = {
@@ -26,6 +27,7 @@ export function AccountSection({
   isBusy,
   onCreateAccount,
   onAddEntry,
+  onDeleteAccount,
 }: AccountSectionProps) {
   const [form, setForm] = useState(initialAccountForm);
   const [entryFormById, setEntryFormById] = useState<Record<string, { balance: string; as_of_date: string }>>({});
@@ -126,9 +128,14 @@ export function AccountSection({
                     {account.institution_name} • {account.account_type}
                   </p>
                 </div>
-                <div className="asset-amount">
-                  <strong>{formatCurrency(account.latest_balance)}</strong>
-                  <span>{formatDate(account.latest_balance_date)}</span>
+                <div className="asset-card-actions">
+                  <div className="asset-amount">
+                    <strong>{formatCurrency(account.latest_balance)}</strong>
+                    <span>{formatDate(account.latest_balance_date)}</span>
+                  </div>
+                  <button className="danger-button" type="button" onClick={() => void onDeleteAccount(account.id)} disabled={isBusy}>
+                    Remove
+                  </button>
                 </div>
               </div>
 

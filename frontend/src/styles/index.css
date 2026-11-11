@@ -366,6 +366,18 @@ p {
   font-size: 0.92rem;
 }
 
+.asset-card-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.asset-card-actions .danger-button {
+  padding: 7px 11px;
+  font-size: 0.8rem;
+}
+
 .asset-notes {
   margin-top: 12px;
 }
