@@ -31,6 +31,12 @@ class Settings:
     bedrock_model: str = "us.moonshotai.kimi-k3"
     openai_api_key: str | None = None
     openai_model: str = "gpt-4o-mini"
+    google_client_id: str | None = None
+    google_client_secret: str | None = None
+    google_oauth_redirect_uri: str = "http://localhost:8000/api/integrations/gmail/callback"
+    gmail_token_encryption_key: str | None = None
+    finbuddy_pii_encryption_key: str | None = None
+    frontend_base_url: str = "http://localhost:5173"
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -48,6 +54,15 @@ class Settings:
             bedrock_model=os.getenv("BEDROCK_MODEL", cls.bedrock_model),
             openai_api_key=os.getenv("OPENAI_API_KEY"),
             openai_model=os.getenv("OPENAI_MODEL", cls.openai_model),
+            google_client_id=os.getenv("GOOGLE_CLIENT_ID"),
+            google_client_secret=os.getenv("GOOGLE_CLIENT_SECRET"),
+            google_oauth_redirect_uri=os.getenv(
+                "GOOGLE_OAUTH_REDIRECT_URI",
+                cls.google_oauth_redirect_uri,
+            ),
+            gmail_token_encryption_key=os.getenv("GMAIL_TOKEN_ENCRYPTION_KEY"),
+            finbuddy_pii_encryption_key=os.getenv("FINBUDDY_PII_ENCRYPTION_KEY"),
+            frontend_base_url=os.getenv("FRONTEND_BASE_URL", cls.frontend_base_url).rstrip("/"),
         )
 
 

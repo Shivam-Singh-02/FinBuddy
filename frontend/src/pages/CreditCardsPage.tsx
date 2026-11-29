@@ -3,7 +3,7 @@ import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
 import { ApiError } from "../api/client";
-import { createCreditCard, deleteCreditCard, fetchCardAnalysis, fetchCreditCards, importAndDetectCardStatement, importCardStatement, updateCardTransactionCategory, updateCreditCard } from "../api/finance";
+import { approveGmailSender, beginGmailConnection, createCreditCard, deleteCreditCard, deleteGmailDerivedData, deleteGmailPasswordDetails, discoverGmailStatements, disconnectGmail, fetchCardAnalysis, fetchCreditCards, fetchGmailConnection, fetchGmailImports, fetchGmailPasswordDetails, ignoreGmailImport, importAndDetectCardStatement, importCardStatement, queueGmailImport, removeGmailSender, saveGmailPasswordDetails, updateCardTransactionCategory, updateCreditCard, type GmailImport, type GmailPasswordDetailsStatus, type GmailPasswordFormat } from "../api/finance";
 import type { CardAnalysis, CreditCard } from "../api/types";
 import { useAuth } from "../contexts/AuthContext";
 import { AppShell } from "../layouts/AppShell";
@@ -16,7 +16,8 @@ export function CreditCardsPage() {
   const { token } = useAuth();
   const { cardId } = useParams();
   const navigate = useNavigate();
-  const overall = useLocation().pathname === "/credit-cards/analysis";
+  const location = useLocation();
+  const overall = location.pathname === "/credit-cards/analysis";
   const [cards, setCards] = useState<CreditCard[]>([]);
   const [analysis, setAnalysis] = useState<CardAnalysis | null>(null);
   const [issuer, setIssuer] = useState("");
@@ -30,6 +31,42 @@ export function CreditCardsPage() {
   const [reviewIssuer, setReviewIssuer] = useState("");
   const [reviewName, setReviewName] = useState("");
   const [reviewLastFour, setReviewLastFour] = useState("");
+  const [gmailConnection, setGmailConnection] = useState<{connected:boolean;email:string|null;connected_at:string|null;status?:string;sync_enabled?:boolean;approved_senders?:string[];last_sync_at?:string|null} | null>(null);
+  const [gmailImports, setGmailImports] = useState<GmailImport[]>([]);
+  const [gmailPasswords, setGmailPasswords] = useState<Record<string, string>>({});
+  const [senderInput, setSenderInput] = useState("");
+  const [gmailBusy, setGmailBusy] = useState(false);
+  const [gmailError, setGmailError] = useState("");
+  const [gmailNotice, setGmailNotice] = useState("");
+  const [passwordDetails, setPasswordDetails] = useState<GmailPasswordDetailsStatus | null>(null);
+  const [dateOfBirth, setDateOfBirth] = useState("");
+  const [primaryCardLastSix, setPrimaryCardLastSix] = useState("");
+  const [passwordDetailsBusy, setPasswordDetailsBusy] = useState(false);
+  const [passwordDetailsError, setPasswordDetailsError] = useState("");
+  const [passwordDetailsNotice, setPasswordDetailsNotice] = useState("");
+
+  useEffect(() => {
+    if (!token) return;
+    void fetchGmailConnection(token)
+      .then(setGmailConnection)
+      .catch((value) => setGmailError(value instanceof ApiError ? value.message : "Unable to check Gmail connection."));
+    void fetchGmailPasswordDetails(token)
+      .then(setPasswordDetails)
+      .catch((value) => setPasswordDetailsError(value instanceof ApiError ? value.message : "Unable to check saved statement password details."));
+  }, [token]);
+
+  const reloadGmailImports = useCallback(async () => {
+    if (!token || !gmailConnection?.connected) { setGmailImports([]); return; }
+    try { setGmailImports(await fetchGmailImports(token)); }
+    catch (value) { setGmailError(value instanceof ApiError ? value.message : "Unable to load Gmail statement candidates."); }
+  }, [token, gmailConnection?.connected]);
+
+  useEffect(() => { void reloadGmailImports(); }, [reloadGmailImports]);
+  useEffect(() => {
+    if (!gmailImports.some((item) => item.status === "queued" || item.status === "processing")) return;
+    const timer = window.setInterval(() => void reloadGmailImports(), 2500);
+    return () => window.clearInterval(timer);
+  }, [gmailImports, reloadGmailImports]);
 
   const reload = useCallback(async () => {
     if (!token) return;
@@ -44,6 +81,102 @@ export function CreditCardsPage() {
   }, [token, cardId]);
 
   useEffect(() => { void reload(); }, [reload]);
+
+  async function handleConnectGmail() {
+    if (!token) return;
+    setGmailBusy(true); setGmailError("");
+    try {
+      const result = await beginGmailConnection(token);
+      window.location.assign(result.authorization_url);
+    } catch (value) {
+      setGmailError(value instanceof ApiError ? value.message : "Unable to start Gmail connection.");
+      setGmailBusy(false);
+    }
+  }
+
+  async function handleDisconnectGmail() {
+    if (!token) return;
+    setGmailBusy(true); setGmailError("");
+    try {
+      const result = await disconnectGmail(token);
+      setGmailConnection({ connected: false, email: null, connected_at: null });
+      setGmailImports([]);
+      if (!result.google_access_revoked) setGmailError("FinBuddy removed the saved connection, but Google did not confirm access revocation. You can revoke FinBuddy from your Google Account connections.");
+    } catch (value) {
+      setGmailError(value instanceof ApiError ? value.message : "Unable to disconnect Gmail.");
+    } finally { setGmailBusy(false); }
+  }
+
+  async function handleDiscoverGmail() {
+    if (!token) return;
+    setGmailBusy(true); setGmailError(""); setGmailNotice("");
+    try {
+      const result = await discoverGmailStatements(token);
+      await Promise.all([
+        reloadGmailImports(),
+        fetchGmailConnection(token).then(setGmailConnection),
+      ]);
+      setGmailNotice(result.discovered
+        ? `Gmail checked: ${result.discovered} statement attachment${result.discovered === 1 ? "" : "s"} found; ${result.queued} trusted statement${result.queued === 1 ? "" : "s"} queued for import.`
+        : "Gmail checked. No statement attachments were found in the last six months.");
+    }
+    catch (value) { setGmailError(value instanceof ApiError ? value.message : "Unable to search Gmail for statements."); }
+    finally { setGmailBusy(false); }
+  }
+
+  async function handleGmailImport(action: () => Promise<unknown>) {
+    setGmailBusy(true); setGmailError("");
+    try { await action(); await reloadGmailImports(); await reload(); }
+    catch (value) { setGmailError(value instanceof ApiError ? value.message : "Unable to update this Gmail statement."); }
+    finally { setGmailBusy(false); }
+  }
+
+  async function handleSavePasswordDetails(event: FormEvent) {
+    event.preventDefault();
+    if (!token) return;
+    setPasswordDetailsBusy(true); setPasswordDetailsError(""); setPasswordDetailsNotice("");
+    try {
+      const result = await saveGmailPasswordDetails(token, dateOfBirth, primaryCardLastSix);
+      setPasswordDetails(result);
+      setDateOfBirth(""); setPrimaryCardLastSix("");
+      setGmailPasswords({});
+      setPasswordDetailsNotice("Your statement password details are encrypted and saved.");
+    } catch (value) {
+      setPasswordDetailsError(value instanceof ApiError ? value.message : "Unable to save statement password details.");
+    } finally { setPasswordDetailsBusy(false); }
+  }
+
+  async function handleDeletePasswordDetails() {
+    if (!token || !window.confirm("Remove your saved date of birth and primary card digits? Imported statements will remain.")) return;
+    setPasswordDetailsBusy(true); setPasswordDetailsError(""); setPasswordDetailsNotice("");
+    try {
+      await deleteGmailPasswordDetails(token);
+      setPasswordDetails({ date_of_birth_saved: false, primary_card_last_six_saved: false });
+      setGmailPasswords({});
+      setPasswordDetailsNotice("Saved statement password details removed.");
+    } catch (value) {
+      setPasswordDetailsError(value instanceof ApiError ? value.message : "Unable to remove saved statement password details.");
+    } finally { setPasswordDetailsBusy(false); }
+  }
+
+  async function handleImportWithSavedDetails(importId: string, passwordFormat: GmailPasswordFormat) {
+    if (!token) return;
+    await handleGmailImport(async () => {
+      await queueGmailImport(token, importId, undefined, passwordFormat);
+      setGmailPasswords((current) => { const remaining = { ...current }; delete remaining[importId]; return remaining; });
+    });
+  }
+
+  async function handleApproveSender(sender: string) {
+    if (!token) return;
+    await handleGmailImport(() => approveGmailSender(token, sender));
+    setGmailConnection((current) => current ? { ...current, approved_senders: [...new Set([...(current.approved_senders ?? []), sender])], sync_enabled: true } : current);
+  }
+
+  async function handleDeleteGmailData() {
+    if (!token || !window.confirm("Delete all statements imported from Gmail and any Gmail-created cards that have no other statements?")) return;
+    await handleGmailImport(async () => { await deleteGmailDerivedData(token); setGmailImports([]); });
+  }
 
   async function handleManualCreate(event: FormEvent) {
     event.preventDefault();
@@ -114,6 +247,15 @@ export function CreditCardsPage() {
   const selectedCard = cards.find((card) => card.id === cardId);
   const title = overall ? "Card overview" : selectedCard?.name ?? "Credit cards";
   const description = overall ? "Compare spending across all your cards." : selectedCard ? `${selectedCard.issuer}${selectedCard.last_four ? ` · ending ${selectedCard.last_four}` : ""}` : "Add a statement to get your card analysis started.";
+  const gmailResult = new URLSearchParams(location.search).get("gmail");
+  const gmailReason = new URLSearchParams(location.search).get("reason");
+  const gmailCallbackMessage = gmailResult === "connected"
+    ? "Gmail is connected. Search your inbox for card statements below."
+    : gmailResult === "cancelled"
+      ? "Gmail connection was cancelled."
+      : gmailResult === "error"
+        ? gmailReason === "invalid_state" ? "The Gmail connection expired. Please try again." : gmailReason === "missing_refresh_token" ? "Google did not provide ongoing access. Please try connecting again." : "Unable to connect Gmail. Please try again."
+        : "";
   return <AppShell title={title} description={description}>
     {error ? <div className="alert-banner" role="alert">{error}</div> : null}
     {!cardId ? <>
@@ -122,6 +264,37 @@ export function CreditCardsPage() {
         <Link to="/credit-cards/analysis" className={overall ? "section-tab is-active" : "section-tab"}>Overall analysis</Link>
       </div>
       {!overall ? <>
+        <section className="panel gmail-connect-panel" aria-labelledby="gmail-connect-title">
+          <div className="gmail-connect-copy"><span className="eyebrow">Statement import</span><h2 id="gmail-connect-title">Connect Gmail</h2><p>Google grants FinBuddy read-only access to Gmail messages. When you sync, FinBuddy checks recent emails for card statements. Disconnecting stops future access; statements already imported remain in your account.</p></div>
+          <div className="gmail-connect-action">
+            {gmailConnection?.connected ? <><span className="gmail-connection-status"><span className="gmail-status-dot" /> {gmailConnection.status === "reauth_required" ? "Reconnect required" : "Connected as"} <strong>{gmailConnection.email}</strong></span><button className="secondary-button" type="button" onClick={() => gmailConnection.status === "reauth_required" ? void handleConnectGmail() : void handleDisconnectGmail()} disabled={gmailBusy}>{gmailBusy ? "Please wait…" : gmailConnection.status === "reauth_required" ? "Reconnect Gmail" : "Disconnect Gmail"}</button></> : <button className="secondary-button" type="button" onClick={() => void handleConnectGmail()} disabled={gmailBusy}>{gmailBusy ? "Opening Google…" : "Connect Gmail"}</button>}
+            {gmailConnection === null && !gmailError ? <small>Checking connection…</small> : null}
+          </div>
+          {gmailCallbackMessage ? <p className={gmailResult === "error" ? "gmail-inline-message is-error" : "gmail-inline-message"} role="status">{gmailCallbackMessage}</p> : null}
+          {gmailError ? <p className="gmail-inline-message is-error" role="alert">{gmailError}{gmailError.includes("Google Account connections") ? <> <a href="https://myaccount.google.com/connections" target="_blank" rel="noreferrer">Open Google settings</a>.</> : null}</p> : null}
+        </section>
+        {!gmailConnection?.connected && passwordDetails?.date_of_birth_saved ? <section className="panel gmail-password-details" aria-label="Saved statement password details"><p>Encrypted statement password details are saved.</p><button className="text-button" type="button" onClick={() => void handleDeletePasswordDetails()} disabled={passwordDetailsBusy}>Remove saved details</button>{passwordDetailsError ? <p className="gmail-inline-message is-error" role="alert">{passwordDetailsError}</p> : null}{passwordDetailsNotice ? <p className="gmail-inline-message" role="status">{passwordDetailsNotice}</p> : null}</section> : null}
+        {gmailConnection?.connected ? <section className="panel gmail-review-panel" aria-labelledby="gmail-review-title">
+          <div className="section-heading"><div><span className="eyebrow">Inbox review</span><h2 id="gmail-review-title">Find card statements</h2><p>Sync when you’re ready. FinBuddy checks the last six months; statements from trusted senders are queued for import, and other matches wait for your review.</p></div><button className="primary-button" type="button" disabled={gmailBusy || gmailConnection.status === "reauth_required"} onClick={() => void handleDiscoverGmail()}>{gmailBusy ? "Syncing Gmail…" : "Sync Gmail now"}</button></div>
+          {gmailConnection.last_sync_at ? <small>Last checked: {formatDate(gmailConnection.last_sync_at)}</small> : null}
+          {gmailNotice ? <p className="gmail-inline-message" role="status">{gmailNotice}</p> : null}
+          {(gmailConnection.approved_senders ?? []).length ? <div className="gmail-approved-senders"><strong>Trusted statement senders</strong>{gmailConnection.approved_senders?.map((sender) => <span className="gmail-sender-chip" key={sender}>{sender}<button type="button" aria-label={`Remove ${sender} from trusted senders`} onClick={() => token && void handleGmailImport(async () => { await removeGmailSender(token, sender); setGmailConnection((current) => current ? { ...current, approved_senders: current.approved_senders?.filter((value) => value !== sender), sync_enabled: (current.approved_senders?.length ?? 1) > 1 } : current); })}>×</button></span>)}</div> : null}
+          <section className="gmail-password-details" aria-labelledby="gmail-password-details-title">
+            <div><h3 id="gmail-password-details-title">Statement password details</h3><p>Save your date of birth and primary card’s last six digits to generate supported bank passwords. They are encrypted before storage and used only when unlocking a statement.</p></div>
+            {passwordDetails?.date_of_birth_saved ? <p className="gmail-password-details-status">Saved encrypted details are ready for statement imports.</p> : null}
+            <form className="gmail-password-details-form" onSubmit={(event) => void handleSavePasswordDetails(event)}>
+              <label>Date of birth<input type="date" autoComplete="off" value={dateOfBirth} onChange={(event) => setDateOfBirth(event.target.value)} required disabled={passwordDetailsBusy} /></label>
+              <label>Primary credit card last six digits<input type="password" inputMode="numeric" autoComplete="off" maxLength={6} pattern="[0-9]{6}" value={primaryCardLastSix} onChange={(event) => setPrimaryCardLastSix(event.target.value.replace(/\D/g, ""))} required disabled={passwordDetailsBusy} /></label>
+              <button className="secondary-button" type="submit" disabled={passwordDetailsBusy || !dateOfBirth || primaryCardLastSix.length !== 6}>{passwordDetailsBusy ? "Saving…" : passwordDetails?.date_of_birth_saved ? "Replace saved details" : "Save encrypted details"}</button>
+              {passwordDetails?.date_of_birth_saved ? <button className="text-button" type="button" disabled={passwordDetailsBusy} onClick={() => void handleDeletePasswordDetails()}>Remove saved details</button> : null}
+            </form>
+            {passwordDetailsError ? <p className="gmail-inline-message is-error" role="alert">{passwordDetailsError}</p> : null}
+            {passwordDetailsNotice ? <p className="gmail-inline-message" role="status">{passwordDetailsNotice}</p> : null}
+          </section>
+          <form className="gmail-sender-form" onSubmit={(event) => { event.preventDefault(); if (senderInput.trim()) void handleApproveSender(senderInput.trim()); setSenderInput(""); }}><label htmlFor="gmail-sender">Auto-import this sender’s statements when you sync</label><div><input id="gmail-sender" type="email" placeholder="statements@bank.com" value={senderInput} onChange={(event) => setSenderInput(event.target.value)} required /><button className="secondary-button" disabled={gmailBusy}>Trust sender</button></div></form>
+          <div className="gmail-import-list">{gmailImports.length ? gmailImports.map((item) => <article className="gmail-import-item" key={item.id}><div><strong>{item.filename}</strong><p>{item.sender_email} · {item.subject || "Card statement"}</p><small>{formatDate(item.received_at)} · {item.sender_verified ? "sender authentication passed" : "sender could not be verified"} · {item.status.replace(/_/g, " ")}</small>{item.error_message ? <small className="gmail-inline-message is-error">{item.error_message}</small> : null}{item.status === "needs_password" ? <small>FinBuddy uses a password for this import only. Manual passwords are not saved.</small> : null}{item.card_detection_reason ? <small>{item.card_detection_reason}</small> : null}</div><div className="gmail-import-actions">{item.card_id && item.status !== "candidate" ? <Link className="text-link" to={`/credit-cards/${item.card_id}`}>View card</Link> : null}{["candidate", "failed"].includes(item.status) ? <><button className="secondary-button" type="button" disabled={gmailBusy} onClick={() => token && void handleGmailImport(() => queueGmailImport(token, item.id))}>Import</button><button className="text-button" type="button" disabled={gmailBusy || !item.sender_verified || gmailConnection.approved_senders?.includes(item.sender_email)} onClick={() => void handleApproveSender(item.sender_email)}>Trust sender</button><button className="text-button" type="button" disabled={gmailBusy} onClick={() => token && void handleGmailImport(() => ignoreGmailImport(token, item.id))}>Ignore</button></> : null}{item.status === "needs_password" ? <div className="gmail-password-form"><label htmlFor={`gmail-password-${item.id}`}>Statement PDF password</label><input id={`gmail-password-${item.id}`} type="password" autoComplete="off" value={gmailPasswords[item.id] ?? ""} onChange={(event) => setGmailPasswords((current) => ({...current, [item.id]: event.target.value}))} /><GmailPasswordHelper item={item} disabled={gmailBusy || !passwordDetails?.date_of_birth_saved || !passwordDetails?.primary_card_last_six_saved} onUse={(format) => void handleImportWithSavedDetails(item.id, format)} hasSavedDetails={Boolean(passwordDetails?.date_of_birth_saved && passwordDetails?.primary_card_last_six_saved)} /><button className="secondary-button" type="button" disabled={gmailBusy || !gmailPasswords[item.id] || !token} onClick={() => { const password = gmailPasswords[item.id] ?? ""; if (!token || !password) return; void handleGmailImport(async () => { await queueGmailImport(token, item.id, password); setGmailPasswords((current) => { const remaining = { ...current }; delete remaining[item.id]; return remaining; }); }); }}>Unlock and import</button></div> : null}</div></article>) : <p className="gmail-empty">No statement candidates yet. Search Gmail to find recent statements.</p>}</div>
+          <button className="danger-button" type="button" onClick={() => void handleDeleteGmailData()} disabled={gmailBusy}>Delete Gmail-imported statements</button>
+        </section> : null}
         <section className="upload-card">
           <div className="upload-card-copy"><span className="eyebrow">Start with a statement</span><h2>See where your card spend goes</h2><p>Upload a PDF or spreadsheet. FinBuddy will identify the card details and organize its transactions.</p></div>
           <form className="statement-dropzone" onSubmit={handleAutoImport}>
@@ -142,6 +315,34 @@ export function CreditCardsPage() {
       <AnalysisView analysis={analysis} cards={cards} selectedCardId={cardId} onCategoryChange={changeCategory} />
     </>}
   </AppShell>;
+}
+
+type PasswordFormat = "idfc" | "hdfc" | "axis" | "icici" | "hsbc" | "rbl";
+
+const PASSWORD_FORMATS: { id: PasswordFormat; label: string }[] = [
+  { id: "idfc", label: "IDFC FIRST Bank" },
+  { id: "hdfc", label: "HDFC Bank" },
+  { id: "axis", label: "Axis Bank" },
+  { id: "icici", label: "ICICI Bank" },
+  { id: "hsbc", label: "HSBC" },
+  { id: "rbl", label: "RBL Bank" },
+];
+
+function GmailPasswordHelper({ item, disabled, hasSavedDetails, onUse }: { item: GmailImport; disabled: boolean; hasSavedDetails: boolean; onUse: (format: GmailPasswordFormat) => void }) {
+  const sourceText = `${item.sender_email} ${item.subject} ${item.filename}`.toLowerCase();
+  const suggestedFormat = PASSWORD_FORMATS.find(({ id }) => sourceText.includes(id))?.id
+    ?? (sourceText.includes("idfc first") ? "idfc" : undefined);
+  const [format, setFormat] = useState<PasswordFormat | "">(suggestedFormat ?? "");
+  const [helperOpen, setHelperOpen] = useState(Boolean(suggestedFormat));
+  return <details className="gmail-password-helper" open={helperOpen} onToggle={(event) => setHelperOpen(event.currentTarget.open)}>
+    <summary>Generate using a bank format</summary>
+    <p>Uses saved DOB and card digits; name-based formats use the first four letters of your FinBuddy profile name. Use the manual field if that differs from the cardholder name.</p>
+    <div className="gmail-password-helper-fields">
+      <label>Bank format<select value={format} onChange={(event) => setFormat(event.target.value as PasswordFormat | "")} disabled={disabled}><option value="">Choose a bank format</option>{PASSWORD_FORMATS.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}</select></label>
+      {!hasSavedDetails ? <small>Save your DOB and primary card digits above to use this helper.</small> : null}
+      <button className="text-button" type="button" onClick={() => format && onUse(format)} disabled={disabled || !hasSavedDetails || !format}>Unlock with saved details</button>
+    </div>
+  </details>;
 }
 
 function AnalysisView({ analysis, cards, selectedCardId, onCategoryChange }: { analysis: CardAnalysis | null; cards: CreditCard[]; selectedCardId?: string; onCategoryChange: (id: string | undefined, cardId: string, category: string) => Promise<void> }) {

@@ -5,6 +5,7 @@ from collections import defaultdict
 from datetime import date, datetime, timezone
 from io import BytesIO
 import json
+from pathlib import PurePosixPath
 import re
 from urllib import request
 from urllib.error import URLError
@@ -12,7 +13,7 @@ from urllib.parse import quote
 
 from openpyxl import load_workbook
 from pydantic import ValidationError
-from pypdf import PdfReader
+from pypdf import PdfReader, PdfWriter
 
 from app.core.config import get_settings
 from app.schemas.expense import ExpenseCategorySummary, ExpenseImportResponse, ExpenseTransaction
@@ -64,6 +65,44 @@ CATEGORY_KEYWORDS = {
 
 class ExpenseTrackerError(Exception):
     pass
+
+
+class StatementPasswordRequired(Exception):
+    """An encrypted statement PDF needs a user supplied password."""
+
+
+class InvalidStatementPassword(Exception):
+    """The supplied statement password could not unlock the PDF."""
+
+
+def unlock_statement_pdf(filename: str, content_type: str | None, data: bytes, password: str | None = None) -> bytes:
+    is_pdf = content_type == "application/pdf" or PurePosixPath(filename.lower()).suffix == ".pdf"
+    if not is_pdf:
+        return data
+    try:
+        reader = PdfReader(BytesIO(data), strict=False)
+    except Exception as error:
+        raise ExpenseTrackerError("The PDF file could not be read.") from error
+    if not reader.is_encrypted:
+        return data
+
+    try:
+        unlocked = reader.decrypt(password or "")
+    except Exception as error:
+        raise InvalidStatementPassword() from error
+    if not unlocked:
+        if password:
+            raise InvalidStatementPassword()
+        raise StatementPasswordRequired()
+
+    output = BytesIO()
+    try:
+        writer = PdfWriter()
+        writer.append(reader)
+        writer.write(output)
+    except Exception as error:
+        raise ExpenseTrackerError("FinBuddy could not unlock this PDF.") from error
+    return output.getvalue()
 
 
 def extract_statement_text(filename: str, content_type: str | None, file_bytes: bytes) -> str:
@@ -183,7 +222,14 @@ def detect_credit_card_details(statement_text: str, filename: str) -> tuple[str,
     return issuer, last_four, name, confidence, confidence < 0.8
 
 
-async def build_expense_report(filename: str, content_type: str | None, file_bytes: bytes) -> ExpenseImportResponse:
+async def build_expense_report(
+    filename: str,
+    content_type: str | None,
+    file_bytes: bytes,
+    *,
+    statement_password: str | None = None,
+) -> ExpenseImportResponse:
+    file_bytes = unlock_statement_pdf(filename, content_type, file_bytes, statement_password)
     statement_text = extract_statement_text(filename, content_type, file_bytes)
     if not statement_text.strip():
         raise ExpenseTrackerError("The statement did not contain readable transaction text.")

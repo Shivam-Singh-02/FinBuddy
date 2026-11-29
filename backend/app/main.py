@@ -7,9 +7,11 @@ from app.api.auth import router as auth_router
 from app.api.dashboard import router as dashboard_router
 from app.api.expenses import router as expenses_router
 from app.api.credit_cards import router as credit_cards_router
+from app.api.gmail import router as gmail_router
 from app.api.finances import router as finances_router
 from app.core.config import get_settings
 from app.core.security import get_current_user
+from app.core.middleware import OAuthCallbackQueryRedactionMiddleware
 from app.db.database import close_mongo_connection, connect_to_mongo, initialize_database
 from app.schemas.auth import UserProfile
 
@@ -34,12 +36,17 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(
+    OAuthCallbackQueryRedactionMiddleware,
+    callback_path=f"{settings.api_prefix}/integrations/gmail/callback",
+)
 
 app.include_router(auth_router, prefix=settings.api_prefix)
 app.include_router(finances_router, prefix=settings.api_prefix)
 app.include_router(dashboard_router, prefix=settings.api_prefix)
 app.include_router(expenses_router, prefix=settings.api_prefix)
 app.include_router(credit_cards_router, prefix=settings.api_prefix)
+app.include_router(gmail_router, prefix=settings.api_prefix)
 
 
 @app.get("/health")

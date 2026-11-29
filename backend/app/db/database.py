@@ -47,3 +47,11 @@ async def initialize_database() -> None:
     await db.credit_cards.create_index([("user_id", 1), ("updated_at", -1)])
     await db.credit_card_statements.create_index([("user_id", 1), ("card_id", 1), ("created_at", -1)])
     await db.credit_card_statements.create_index([("user_id", 1), ("card_id", 1), ("file_hash", 1)], unique=True)
+    await db.gmail_connections.create_index("user_id", unique=True)
+    await db.gmail_imports.create_index(
+        [("user_id", 1), ("gmail_message_id", 1), ("attachment_id", 1)], unique=True
+    )
+    await db.gmail_imports.create_index([("user_id", 1), ("status", 1), ("created_at", -1)])
+    await db.gmail_imports.create_index([("user_id", 1), ("sender_email", 1), ("status", 1)])
+    await db.gmail_oauth_states.create_index("state_hash", unique=True)
+    await db.gmail_oauth_states.create_index("expires_at", expireAfterSeconds=0)
