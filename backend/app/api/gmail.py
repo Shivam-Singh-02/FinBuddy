@@ -20,7 +20,7 @@ from app.services.gmail_oauth import (
     fetch_google_account,
     revoke_google_token,
 )
-from app.schemas.gmail import GmailDiscoveryRequest, GmailSenderRequest, GmailStatementImportRequest
+from app.schemas.gmail import GmailDiscoveryRequest, GmailPasswordDetailsUpdate, GmailSenderRequest, GmailStatementImportRequest
 from app.services.gmail_statement_sync import (
     GmailSyncError,
     approve_sender,
@@ -32,10 +32,50 @@ from app.services.gmail_statement_sync import (
     queue_import,
     remove_sender,
 )
+from app.services.user_pii import UserPIIError, build_statement_password, encrypt_statement_password_details
 
 
 router = APIRouter(prefix="/integrations/gmail", tags=["integrations"])
 OAUTH_STATE_TTL = timedelta(minutes=10)
+
+
+@router.get("/password-details")
+async def gmail_password_details(response: Response, user=Depends(get_current_user)):
+    response.headers["Cache-Control"] = "no-store"
+    saved = bool(user.get("encrypted_statement_password_details"))
+    return {"date_of_birth_saved": saved, "primary_card_last_six_saved": saved}
+
+
+@router.put("/password-details")
+async def save_gmail_password_details(payload: GmailPasswordDetailsUpdate, user=Depends(get_current_user)):
+    try:
+        encrypted_details = encrypt_statement_password_details(
+            get_settings(),
+            user["_id"],
+            payload.date_of_birth.isoformat(),
+            payload.primary_card_last_six,
+        )
+    except UserPIIError as error:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(error)) from error
+    await get_database().users.update_one(
+        {"_id": user["_id"]},
+        {
+            "$set": {
+                "encrypted_statement_password_details": encrypted_details,
+                "updated_at": datetime.now(timezone.utc),
+            }
+        },
+    )
+    return {"saved": True, "date_of_birth_saved": True, "primary_card_last_six_saved": True}
+
+
+@router.delete("/password-details")
+async def delete_gmail_password_details(user=Depends(get_current_user)):
+    await get_database().users.update_one(
+        {"_id": user["_id"]},
+        {"$unset": {"encrypted_statement_password_details": ""}, "$set": {"updated_at": datetime.now(timezone.utc)}},
+    )
+    return {"deleted": True}
 
 
 @router.get("")
@@ -94,9 +134,19 @@ async def gmail_import_statement(
         raise HTTPException(404, "Statement candidate not found.")
     if await get_database().gmail_connections.find_one({"user_id": user["_id"]}) is None:
         raise HTTPException(409, "Reconnect Gmail before importing this statement.")
+    statement_password = None
+    if payload and payload.password and payload.password_format:
+        raise HTTPException(422, "Choose a manual password or a saved bank format, not both.")
+    if payload and payload.password:
+        statement_password = payload.password.get_secret_value()
+    elif payload and payload.password_format:
+        try:
+            statement_password = build_statement_password(get_settings(), user, payload.password_format)
+        except UserPIIError as error:
+            code = status.HTTP_503_SERVICE_UNAVAILABLE if error.configuration_error else status.HTTP_409_CONFLICT
+            raise HTTPException(code, str(error)) from error
     if not await queue_import(user["_id"], ObjectId(import_id)):
         raise HTTPException(409, "This statement cannot be imported in its current state.")
-    statement_password = payload.password.get_secret_value() if payload and payload.password else None
     background_tasks.add_task(process_import, user["_id"], ObjectId(import_id), statement_password)
     return {"queued": True}
 

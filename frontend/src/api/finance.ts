@@ -27,12 +27,17 @@ export function updateCardTransactionCategory(token: string, cardId: string, tra
 
 export type GmailConnectionStatus = { connected: boolean; email: string | null; connected_at: string | null; status?: string; sync_enabled?: boolean; approved_senders?: string[]; last_sync_at?: string | null };
 export type GmailImport = { id: string; sender_email: string; sender_verified: boolean; subject: string; filename: string; mime_type: string; received_at: string; status: string; error_message?: string | null; card_detection_reason?: string | null; card_id?: string | null; statement_id?: string | null };
+export type GmailPasswordFormat = "idfc" | "hdfc" | "axis" | "icici" | "hsbc" | "rbl";
+export type GmailPasswordDetailsStatus = { date_of_birth_saved: boolean; primary_card_last_six_saved: boolean };
 export function fetchGmailConnection(token: string) { return apiRequest<GmailConnectionStatus>("/integrations/gmail", {token}); }
 export function beginGmailConnection(token: string) { return apiRequest<{authorization_url:string}>("/integrations/gmail/connect", {method:"POST",token}); }
 export function disconnectGmail(token: string) { return apiRequest<{disconnected:boolean;google_access_revoked:boolean}>("/integrations/gmail", {method:"DELETE",token}); }
 export function discoverGmailStatements(token: string, days_back = 180) { return apiRequest<{discovered:number;queued:number}>("/integrations/gmail/discover", {method:"POST",body:JSON.stringify({days_back}),token}); }
 export function fetchGmailImports(token: string) { return apiRequest<GmailImport[]>("/integrations/gmail/imports", {token}); }
-export function queueGmailImport(token: string, importId: string, password?: string) { return apiRequest<{queued:boolean}>(`/integrations/gmail/imports/${importId}/import`, {method:"POST",body:password ? JSON.stringify({password}) : undefined,token}); }
+export function fetchGmailPasswordDetails(token: string) { return apiRequest<GmailPasswordDetailsStatus>("/integrations/gmail/password-details", {token}); }
+export function saveGmailPasswordDetails(token: string, date_of_birth: string, primary_card_last_six: string) { return apiRequest<GmailPasswordDetailsStatus & {saved:boolean}>("/integrations/gmail/password-details", {method:"PUT",body:JSON.stringify({date_of_birth,primary_card_last_six}),token}); }
+export function deleteGmailPasswordDetails(token: string) { return apiRequest<{deleted:boolean}>("/integrations/gmail/password-details", {method:"DELETE",token}); }
+export function queueGmailImport(token: string, importId: string, password?: string, password_format?: GmailPasswordFormat) { const body = password ? {password} : password_format ? {password_format} : undefined; return apiRequest<{queued:boolean}>(`/integrations/gmail/imports/${importId}/import`, {method:"POST",body:body ? JSON.stringify(body) : undefined,token}); }
 export function ignoreGmailImport(token: string, importId: string) { return apiRequest<{ignored:boolean}>(`/integrations/gmail/imports/${importId}/ignore`, {method:"POST",token}); }
 export function approveGmailSender(token: string, sender_email: string) { return apiRequest<{sender_email:string;queued:number}>("/integrations/gmail/senders", {method:"POST",body:JSON.stringify({sender_email}),token}); }
 export function removeGmailSender(token: string, sender_email: string) { return apiRequest<{removed:boolean}>(`/integrations/gmail/senders/${encodeURIComponent(sender_email)}`, {method:"DELETE",token}); }
