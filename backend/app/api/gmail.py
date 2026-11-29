@@ -1,0 +1,289 @@
+import asyncio
+from datetime import datetime, timedelta, timezone
+from hashlib import sha256
+import secrets
+from urllib.parse import urlencode
+
+from bson import ObjectId
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response, status
+from fastapi.responses import RedirectResponse
+
+from app.core.config import get_settings
+from app.core.security import get_current_user
+from app.db.database import get_database
+from app.services.gmail_oauth import (
+    GmailOAuthError,
+    authorization_url,
+    decrypt_refresh_token,
+    encrypt_refresh_token,
+    exchange_authorization_code,
+    fetch_google_account,
+    revoke_google_token,
+)
+from app.schemas.gmail import GmailDiscoveryRequest, GmailSenderRequest, GmailStatementImportRequest
+from app.services.gmail_statement_sync import (
+    GmailSyncError,
+    approve_sender,
+    delete_gmail_derived_data,
+    discover_statements,
+    ignore_import,
+    process_import,
+    process_queued_imports,
+    queue_import,
+    remove_sender,
+)
+
+
+router = APIRouter(prefix="/integrations/gmail", tags=["integrations"])
+OAUTH_STATE_TTL = timedelta(minutes=10)
+
+
+@router.get("")
+async def gmail_status(response: Response, user=Depends(get_current_user)):
+    response.headers["Cache-Control"] = "no-store"
+    connection = await get_database().gmail_connections.find_one({"user_id": user["_id"]})
+    if connection is None:
+        return {"connected": False, "email": None, "connected_at": None, "status": "disconnected", "sync_enabled": False, "approved_senders": [], "last_sync_at": None}
+    return {
+        "connected": True,
+        "email": connection["email"],
+        "connected_at": connection.get("connected_at"),
+        "status": connection.get("status", "connected"),
+        "sync_enabled": connection.get("sync_enabled", False),
+        "approved_senders": connection.get("approved_senders", []),
+        "last_sync_at": connection.get("last_sync_at"),
+    }
+
+
+@router.post("/discover")
+async def gmail_discover(payload: GmailDiscoveryRequest, background_tasks: BackgroundTasks, user=Depends(get_current_user)):
+    try:
+        result = await discover_statements(user["_id"], payload.days_back)
+        if result["queued"]:
+            background_tasks.add_task(process_queued_imports, user["_id"], result["queued"])
+        return result
+    except GmailSyncError as error:
+        raise _sync_http_error(error) from error
+
+
+@router.get("/imports")
+async def gmail_imports(
+    response: Response,
+    status_filter: str | None = Query(default=None, alias="status"),
+    user=Depends(get_current_user),
+):
+    response.headers["Cache-Control"] = "no-store"
+    allowed = {"candidate", "queued", "processing", "imported", "needs_review", "needs_password", "duplicate", "failed", "ignored"}
+    if status_filter and status_filter not in allowed:
+        raise HTTPException(422, "Unsupported Gmail import status.")
+    query = {"user_id": user["_id"]}
+    if status_filter:
+        query["status"] = status_filter
+    rows = await get_database().gmail_imports.find(query).sort("received_at", -1).limit(200).to_list(None)
+    return [_public_import(row) for row in rows]
+
+
+@router.post("/imports/{import_id}/import", status_code=202)
+async def gmail_import_statement(
+    import_id: str,
+    background_tasks: BackgroundTasks,
+    payload: GmailStatementImportRequest | None = None,
+    user=Depends(get_current_user),
+):
+    if not ObjectId.is_valid(import_id):
+        raise HTTPException(404, "Statement candidate not found.")
+    if await get_database().gmail_connections.find_one({"user_id": user["_id"]}) is None:
+        raise HTTPException(409, "Reconnect Gmail before importing this statement.")
+    if not await queue_import(user["_id"], ObjectId(import_id)):
+        raise HTTPException(409, "This statement cannot be imported in its current state.")
+    statement_password = payload.password.get_secret_value() if payload and payload.password else None
+    background_tasks.add_task(process_import, user["_id"], ObjectId(import_id), statement_password)
+    return {"queued": True}
+
+
+@router.post("/senders", status_code=200)
+async def gmail_approve_sender(payload: GmailSenderRequest, background_tasks: BackgroundTasks, user=Depends(get_current_user)):
+    try:
+        result = await approve_sender(user["_id"], str(payload.sender_email))
+    except GmailSyncError as error:
+        raise _sync_http_error(error) from error
+    if result["queued"]:
+        background_tasks.add_task(process_queued_imports, user["_id"], 100)
+    return result
+
+
+@router.delete("/senders/{sender_email}")
+async def gmail_remove_sender(sender_email: str, user=Depends(get_current_user)):
+    try:
+        await remove_sender(user["_id"], sender_email)
+    except GmailSyncError as error:
+        raise _sync_http_error(error) from error
+    return {"removed": True}
+
+
+@router.post("/imports/{import_id}/ignore")
+async def gmail_ignore_import(import_id: str, user=Depends(get_current_user)):
+    if not ObjectId.is_valid(import_id) or not await ignore_import(user["_id"], ObjectId(import_id)):
+        raise HTTPException(404, "Statement candidate not found or already processed.")
+    return {"ignored": True}
+
+
+@router.delete("/data")
+async def gmail_delete_data(user=Depends(get_current_user)):
+    return await delete_gmail_derived_data(user["_id"])
+
+
+@router.post("/connect")
+async def begin_gmail_connection(user=Depends(get_current_user)):
+    settings = get_settings()
+    state = secrets.token_urlsafe(32)
+    try:
+        url = authorization_url(settings, state)
+        # Validate the external encryption key before a user completes consent.
+        encrypt_refresh_token(settings, "configuration-check")
+    except GmailOAuthError as error:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(error)) from error
+
+    now = datetime.now(timezone.utc)
+    await get_database().gmail_oauth_states.insert_one(
+        {
+            "state_hash": sha256(state.encode()).hexdigest(),
+            "user_id": user["_id"],
+            "created_at": now,
+            "expires_at": now + OAUTH_STATE_TTL,
+        }
+    )
+    return {"authorization_url": url}
+
+
+@router.get("/callback")
+async def gmail_oauth_callback(
+    state: str | None = None,
+    code: str | None = None,
+    error: str | None = None,
+):
+    if not state or len(state) > 256:
+        return _frontend_redirect("error", "invalid_state")
+
+    now = datetime.now(timezone.utc)
+    state_record = await get_database().gmail_oauth_states.find_one_and_delete(
+        {
+            "state_hash": sha256(state.encode()).hexdigest(),
+            "expires_at": {"$gt": now},
+        }
+    )
+    if state_record is None:
+        return _frontend_redirect("error", "invalid_state")
+    if error:
+        return _frontend_redirect("cancelled", "")
+    if not code:
+        return _frontend_redirect("error", "oauth_failed")
+
+    settings = get_settings()
+    try:
+        tokens = await asyncio.to_thread(exchange_authorization_code, settings, code)
+        account = await asyncio.to_thread(fetch_google_account, tokens["access_token"])
+        user_id = state_record["user_id"]
+        db = get_database()
+        previous = await db.gmail_connections.find_one({"user_id": user_id})
+        refresh_token = tokens.get("refresh_token")
+
+        if refresh_token:
+            encrypted_refresh_token = encrypt_refresh_token(settings, refresh_token)
+        elif previous and previous.get("google_subject") == account["sub"]:
+            encrypted_refresh_token = previous.get("encrypted_refresh_token")
+        else:
+            return _frontend_redirect("error", "missing_refresh_token")
+
+        if not encrypted_refresh_token:
+            return _frontend_redirect("error", "missing_refresh_token")
+
+        connected_at = now
+        if previous and previous.get("google_subject") == account["sub"]:
+            connected_at = previous.get("connected_at", now)
+        connection = {
+            "user_id": user_id,
+            "google_subject": account["sub"],
+            "email": account["email"].lower(),
+            "encrypted_refresh_token": encrypted_refresh_token,
+            "granted_scope": tokens.get("scope", ""),
+            "status": "connected",
+            "approved_senders": previous.get("approved_senders", []) if previous and previous.get("google_subject") == account["sub"] else [],
+            "sync_enabled": bool(previous and previous.get("google_subject") == account["sub"] and previous.get("approved_senders")),
+            "connected_at": connected_at,
+            "updated_at": now,
+        }
+        await db.gmail_connections.update_one(
+            {"user_id": user_id},
+            {
+                "$set": connection,
+                "$setOnInsert": {"created_at": now},
+            },
+            upsert=True,
+        )
+
+        if previous and previous.get("google_subject") != account["sub"]:
+            try:
+                old_token = decrypt_refresh_token(settings, previous["encrypted_refresh_token"])
+                await asyncio.to_thread(revoke_google_token, old_token)
+            except (GmailOAuthError, KeyError, TypeError):
+                pass
+    except GmailOAuthError:
+        return _frontend_redirect("error", "oauth_failed")
+    except (KeyError, TypeError, ValueError):
+        return _frontend_redirect("error", "oauth_failed")
+
+    return _frontend_redirect("connected", "")
+
+
+@router.delete("")
+async def disconnect_gmail(user=Depends(get_current_user)):
+    db = get_database()
+    connection = await db.gmail_connections.find_one_and_delete({"user_id": user["_id"]})
+    google_access_revoked = False
+    if connection:
+        try:
+            token = decrypt_refresh_token(
+                get_settings(), connection["encrypted_refresh_token"]
+            )
+            google_access_revoked = await asyncio.to_thread(revoke_google_token, token)
+        except (GmailOAuthError, KeyError, TypeError):
+            # Local credentials are already removed. The response prompts the
+            # user to revoke access from Google if the remote call did not work.
+            pass
+    return {"disconnected": True, "google_access_revoked": google_access_revoked}
+
+
+def _frontend_redirect(result: str, reason: str) -> RedirectResponse:
+    base_url = get_settings().frontend_base_url.rstrip("/")
+    query = {"gmail": result}
+    if reason:
+        query["reason"] = reason
+    return RedirectResponse(
+        f"{base_url}/credit-cards?{urlencode(query)}",
+        status_code=status.HTTP_303_SEE_OTHER,
+    )
+
+
+def _sync_http_error(error: GmailSyncError) -> HTTPException:
+    code = status.HTTP_503_SERVICE_UNAVAILABLE if error.code in {"gmail_not_configured", "gmail_unavailable"} else status.HTTP_400_BAD_REQUEST
+    if error.code == "gmail_not_connected":
+        code = status.HTTP_409_CONFLICT
+    return HTTPException(code, str(error))
+
+
+def _public_import(row: dict) -> dict:
+    return {
+        "id": str(row["_id"]),
+        "sender_email": row.get("sender_email"),
+        "sender_verified": row.get("sender_verified", False),
+        "subject": row.get("subject"),
+        "filename": row.get("filename"),
+        "mime_type": row.get("mime_type"),
+        "received_at": row.get("received_at"),
+        "status": row.get("status"),
+        "error_message": row.get("error_message"),
+        "card_detection_reason": row.get("card_detection_reason"),
+        "card_id": str(row["card_id"]) if row.get("card_id") else None,
+        "statement_id": str(row["statement_id"]) if row.get("statement_id") else None,
+    }

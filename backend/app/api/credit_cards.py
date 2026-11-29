@@ -1,14 +1,14 @@
 from collections import defaultdict
 from datetime import date, datetime, timezone
-from hashlib import sha256
 
 from bson import ObjectId
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
 
 from app.core.security import get_current_user
 from app.db.database import get_database
 from app.schemas.credit_card import CreditCardAnalysisResponse, CreditCardCategoryUpdate, CreditCardCreate, CreditCardResponse, CreditCardStatementResponse, CreditCardUpdate
-from app.services.expense_tracker import ExpenseTrackerError, build_expense_report, detect_credit_card_details, extract_card_detection_text, extract_statement_text
+from app.services.credit_card_statement_importer import StatementAlreadyImported, import_detected_card_statement
+from app.services.expense_tracker import ExpenseTrackerError, InvalidStatementPassword, StatementPasswordRequired, build_expense_report
 
 router = APIRouter(prefix="/credit-cards", tags=["credit-cards"])
 
@@ -51,44 +51,27 @@ async def overall_analysis(from_date: date | None = Query(default=None, alias="f
 
 
 @router.post("/statements/import", status_code=201)
-async def import_statement_and_detect_card(statement: UploadFile = File(...), user=Depends(get_current_user)):
+async def import_statement_and_detect_card(statement: UploadFile = File(...), password: str | None = Form(default=None), user=Depends(get_current_user)):
     data = await statement.read()
-    if not data:
-        raise HTTPException(400, "Upload a non-empty statement file.")
     filename = statement.filename or "statement"
     try:
-        statement_text = extract_card_detection_text(filename, statement.content_type, data)
-        issuer, last_four, card_name, detection_confidence, needs_review = detect_credit_card_details(statement_text, filename)
-        report = await build_expense_report(filename, statement.content_type, data)
+        result = await import_detected_card_statement(
+            user["_id"], filename, statement.content_type, data, statement_password=password
+        )
+    except StatementPasswordRequired as error:
+        raise HTTPException(422, "This PDF is password-protected. Provide its statement password and retry.") from error
+    except InvalidStatementPassword as error:
+        raise HTTPException(422, "That password did not unlock the statement.") from error
     except ExpenseTrackerError as error:
         raise HTTPException(422, str(error)) from error
-    db = get_database()
-    now = datetime.now(timezone.utc)
-    digest = sha256(data).hexdigest()
-    if await db.credit_card_statements.find_one({"user_id": user["_id"], "file_hash": digest}):
+    except StatementAlreadyImported as error:
         raise HTTPException(409, "This statement has already been imported.")
-    identity = {"user_id": user["_id"], "issuer": issuer, "last_four": last_four}
-    card = await db.credit_cards.find_one(identity) if last_four else None
-    if card is None and not last_four and issuer != "Imported Card":
-        issuer_matches = await db.credit_cards.find({"user_id": user["_id"], "issuer": issuer}).to_list(None)
-        if len(issuer_matches) == 1:
-            card = issuer_matches[0]
-    created = card is None
-    if created:
-        card_doc = {**identity, "name": card_name, "credit_limit": None, "billing_cycle_day": None, "payment_due_day": None, "created_at": now, "updated_at": now}
-        card_doc["_id"] = (await db.credit_cards.insert_one(card_doc)).inserted_id
-        card = card_doc
-    txns = [{**item.model_dump(mode="json"), "transaction_id": str(ObjectId()), "transaction_type": "purchase"} for item in report.transactions]
-    doc = {"user_id": user["_id"], "card_id": card["_id"], "file_hash": digest, "source_filename": report.source_filename, "statement_period_start": report.statement_period_start.isoformat() if report.statement_period_start else None, "statement_period_end": report.statement_period_end.isoformat() if report.statement_period_end else None, "total_spend": report.total_spend, "currency": report.currency, "parser": report.parser, "transactions": txns, "created_at": now}
-    doc["_id"] = (await db.credit_card_statements.insert_one(doc)).inserted_id
-    review_reason = None
-    if issuer == "Imported Card":
-        review_reason = "Issuer could not be identified from the statement."
-    elif not last_four:
-        review_reason = "Card number suffix could not be identified from the statement."
-    elif not detection_confidence >= 0.8:
-        review_reason = "Card details were only partially identified."
-    return {"card": _card(card).model_dump(mode="json"), "card_created": created, "statement": _statement(doc).model_dump(mode="json"), "card_detection": {"confidence": detection_confidence, "needs_review": needs_review, "reason": review_reason}}
+    return {
+        "card": _card(result["card"]).model_dump(mode="json"),
+        "card_created": result["card_created"],
+        "statement": _statement(result["statement"]).model_dump(mode="json"),
+        "card_detection": result["card_detection"],
+    }
 
 
 @router.get("/{card_id}", response_model=CreditCardResponse)
@@ -128,7 +111,7 @@ async def list_statements(card_id: str, user=Depends(get_current_user)):
 
 
 @router.post("/{card_id}/statements/import", response_model=CreditCardStatementResponse, status_code=201)
-async def import_statement(card_id: str, statement: UploadFile = File(...), user=Depends(get_current_user)):
+async def import_statement(card_id: str, statement: UploadFile = File(...), password: str | None = Form(default=None), user=Depends(get_current_user)):
     await _owned_card(card_id, user["_id"])
     data = await statement.read()
     if not data:
@@ -138,7 +121,11 @@ async def import_statement(card_id: str, statement: UploadFile = File(...), user
     if await db.credit_card_statements.find_one({"user_id": user["_id"], "card_id": ObjectId(card_id), "file_hash": digest}):
         raise HTTPException(409, "This statement has already been imported for this card.")
     try:
-        report = await build_expense_report(statement.filename or "statement", statement.content_type, data)
+        report = await build_expense_report(statement.filename or "statement", statement.content_type, data, statement_password=password)
+    except StatementPasswordRequired as error:
+        raise HTTPException(422, "This PDF is password-protected. Provide its statement password and retry.") from error
+    except InvalidStatementPassword as error:
+        raise HTTPException(422, "That password did not unlock the statement.") from error
     except ExpenseTrackerError as error:
         raise HTTPException(422, str(error)) from error
     now = datetime.now(timezone.utc)
