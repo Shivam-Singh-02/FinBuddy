@@ -37,6 +37,7 @@ export function CreditCardsPage() {
   const [senderInput, setSenderInput] = useState("");
   const [gmailBusy, setGmailBusy] = useState(false);
   const [gmailError, setGmailError] = useState("");
+  const [gmailNotice, setGmailNotice] = useState("");
 
   useEffect(() => {
     if (!token) return;
@@ -99,8 +100,17 @@ export function CreditCardsPage() {
 
   async function handleDiscoverGmail() {
     if (!token) return;
-    setGmailBusy(true); setGmailError("");
-    try { await discoverGmailStatements(token); await reloadGmailImports(); }
+    setGmailBusy(true); setGmailError(""); setGmailNotice("");
+    try {
+      const result = await discoverGmailStatements(token);
+      await Promise.all([
+        reloadGmailImports(),
+        fetchGmailConnection(token).then(setGmailConnection),
+      ]);
+      setGmailNotice(result.discovered
+        ? `Gmail checked: ${result.discovered} statement attachment${result.discovered === 1 ? "" : "s"} found; ${result.queued} trusted statement${result.queued === 1 ? "" : "s"} queued for import.`
+        : "Gmail checked. No statement attachments were found in the last six months.");
+    }
     catch (value) { setGmailError(value instanceof ApiError ? value.message : "Unable to search Gmail for statements."); }
     finally { setGmailBusy(false); }
   }
@@ -199,7 +209,7 @@ export function CreditCardsPage() {
     : gmailResult === "cancelled"
       ? "Gmail connection was cancelled."
       : gmailResult === "error"
-        ? gmailReason === "invalid_state" ? "The Gmail connection expired. Please try again." : gmailReason === "missing_refresh_token" ? "Google did not provide background access. Please try connecting again." : "Unable to connect Gmail. Please try again."
+        ? gmailReason === "invalid_state" ? "The Gmail connection expired. Please try again." : gmailReason === "missing_refresh_token" ? "Google did not provide ongoing access. Please try connecting again." : "Unable to connect Gmail. Please try again."
         : "";
   return <AppShell title={title} description={description}>
     {error ? <div className="alert-banner" role="alert">{error}</div> : null}
@@ -210,7 +220,7 @@ export function CreditCardsPage() {
       </div>
       {!overall ? <>
         <section className="panel gmail-connect-panel" aria-labelledby="gmail-connect-title">
-          <div className="gmail-connect-copy"><span className="eyebrow">Statement automation</span><h2 id="gmail-connect-title">Connect Gmail</h2><p>Google grants FinBuddy read-only access to Gmail messages. FinBuddy will use it to find card statements and read matching attachments. The backend stores an encrypted credential for background sync. Disconnecting stops future access; statements already imported remain in your account.</p></div>
+          <div className="gmail-connect-copy"><span className="eyebrow">Statement import</span><h2 id="gmail-connect-title">Connect Gmail</h2><p>Google grants FinBuddy read-only access to Gmail messages. When you sync, FinBuddy checks recent emails for card statements. Disconnecting stops future access; statements already imported remain in your account.</p></div>
           <div className="gmail-connect-action">
             {gmailConnection?.connected ? <><span className="gmail-connection-status"><span className="gmail-status-dot" /> {gmailConnection.status === "reauth_required" ? "Reconnect required" : "Connected as"} <strong>{gmailConnection.email}</strong></span><button className="secondary-button" type="button" onClick={() => gmailConnection.status === "reauth_required" ? void handleConnectGmail() : void handleDisconnectGmail()} disabled={gmailBusy}>{gmailBusy ? "Please wait…" : gmailConnection.status === "reauth_required" ? "Reconnect Gmail" : "Disconnect Gmail"}</button></> : <button className="secondary-button" type="button" onClick={() => void handleConnectGmail()} disabled={gmailBusy}>{gmailBusy ? "Opening Google…" : "Connect Gmail"}</button>}
             {gmailConnection === null && !gmailError ? <small>Checking connection…</small> : null}
@@ -219,10 +229,11 @@ export function CreditCardsPage() {
           {gmailError ? <p className="gmail-inline-message is-error" role="alert">{gmailError}{gmailError.includes("Google Account connections") ? <> <a href="https://myaccount.google.com/connections" target="_blank" rel="noreferrer">Open Google settings</a>.</> : null}</p> : null}
         </section>
         {gmailConnection?.connected ? <section className="panel gmail-review-panel" aria-labelledby="gmail-review-title">
-          <div className="section-heading"><div><span className="eyebrow">Inbox review</span><h2 id="gmail-review-title">Find card statements</h2><p>FinBuddy checks recent emails with statement-like PDF or spreadsheet attachments. Nothing is imported until you choose it or trust a sender.</p></div><button className="primary-button" type="button" disabled={gmailBusy || gmailConnection.status === "reauth_required"} onClick={() => void handleDiscoverGmail()}>{gmailBusy ? "Searching…" : "Search last 6 months"}</button></div>
-          {gmailConnection.last_sync_at ? <small>Last automatic check: {formatDate(gmailConnection.last_sync_at)}</small> : null}
+          <div className="section-heading"><div><span className="eyebrow">Inbox review</span><h2 id="gmail-review-title">Find card statements</h2><p>Sync when you’re ready. FinBuddy checks the last six months; statements from trusted senders are queued for import, and other matches wait for your review.</p></div><button className="primary-button" type="button" disabled={gmailBusy || gmailConnection.status === "reauth_required"} onClick={() => void handleDiscoverGmail()}>{gmailBusy ? "Syncing Gmail…" : "Sync Gmail now"}</button></div>
+          {gmailConnection.last_sync_at ? <small>Last checked: {formatDate(gmailConnection.last_sync_at)}</small> : null}
+          {gmailNotice ? <p className="gmail-inline-message" role="status">{gmailNotice}</p> : null}
           {(gmailConnection.approved_senders ?? []).length ? <div className="gmail-approved-senders"><strong>Trusted statement senders</strong>{gmailConnection.approved_senders?.map((sender) => <span className="gmail-sender-chip" key={sender}>{sender}<button type="button" aria-label={`Remove ${sender} from trusted senders`} onClick={() => token && void handleGmailImport(async () => { await removeGmailSender(token, sender); setGmailConnection((current) => current ? { ...current, approved_senders: current.approved_senders?.filter((value) => value !== sender), sync_enabled: (current.approved_senders?.length ?? 1) > 1 } : current); })}>×</button></span>)}</div> : null}
-          <form className="gmail-sender-form" onSubmit={(event) => { event.preventDefault(); if (senderInput.trim()) void handleApproveSender(senderInput.trim()); setSenderInput(""); }}><label htmlFor="gmail-sender">Trust a sender for automatic imports</label><div><input id="gmail-sender" type="email" placeholder="statements@bank.com" value={senderInput} onChange={(event) => setSenderInput(event.target.value)} required /><button className="secondary-button" disabled={gmailBusy}>Trust sender</button></div></form>
+          <form className="gmail-sender-form" onSubmit={(event) => { event.preventDefault(); if (senderInput.trim()) void handleApproveSender(senderInput.trim()); setSenderInput(""); }}><label htmlFor="gmail-sender">Auto-import this sender’s statements when you sync</label><div><input id="gmail-sender" type="email" placeholder="statements@bank.com" value={senderInput} onChange={(event) => setSenderInput(event.target.value)} required /><button className="secondary-button" disabled={gmailBusy}>Trust sender</button></div></form>
           <div className="gmail-import-list">{gmailImports.length ? gmailImports.map((item) => <article className="gmail-import-item" key={item.id}><div><strong>{item.filename}</strong><p>{item.sender_email} · {item.subject || "Card statement"}</p><small>{formatDate(item.received_at)} · {item.sender_verified ? "sender authentication passed" : "sender could not be verified"} · {item.status.replace(/_/g, " ")}</small>{item.error_message ? <small className="gmail-inline-message is-error">{item.error_message}</small> : null}{item.status === "needs_password" ? <small>FinBuddy uses the password for this import only; it is not saved.</small> : null}{item.card_detection_reason ? <small>{item.card_detection_reason}</small> : null}</div><div className="gmail-import-actions">{item.card_id && item.status !== "candidate" ? <Link className="text-link" to={`/credit-cards/${item.card_id}`}>View card</Link> : null}{["candidate", "failed"].includes(item.status) ? <><button className="secondary-button" type="button" disabled={gmailBusy} onClick={() => token && void handleGmailImport(() => queueGmailImport(token, item.id))}>Import</button><button className="text-button" type="button" disabled={gmailBusy || !item.sender_verified || gmailConnection.approved_senders?.includes(item.sender_email)} onClick={() => void handleApproveSender(item.sender_email)}>Trust sender</button><button className="text-button" type="button" disabled={gmailBusy} onClick={() => token && void handleGmailImport(() => ignoreGmailImport(token, item.id))}>Ignore</button></> : null}{item.status === "needs_password" ? <form className="gmail-password-form" onSubmit={(event) => { event.preventDefault(); const password = gmailPasswords[item.id] ?? ""; if (!token || !password) return; void handleGmailImport(async () => { await queueGmailImport(token, item.id, password); setGmailPasswords((current) => { const remaining = { ...current }; delete remaining[item.id]; return remaining; }); }); }}><label htmlFor={`gmail-password-${item.id}`}>Statement PDF password</label><input id={`gmail-password-${item.id}`} type="password" autoComplete="off" value={gmailPasswords[item.id] ?? ""} onChange={(event) => setGmailPasswords((current) => ({...current, [item.id]: event.target.value}))} /><button className="secondary-button" type="submit" disabled={gmailBusy || !gmailPasswords[item.id]}>Unlock and import</button></form> : null}</div></article>) : <p className="gmail-empty">No statement candidates yet. Search Gmail to find recent statements.</p>}</div>
           <button className="danger-button" type="button" onClick={() => void handleDeleteGmailData()} disabled={gmailBusy}>Delete Gmail-imported statements</button>
         </section> : null}

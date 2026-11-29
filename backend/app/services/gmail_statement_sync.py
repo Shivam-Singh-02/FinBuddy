@@ -78,46 +78,6 @@ async def discover_statements(user_id: ObjectId, days_back: int = 180) -> dict:
         raise GmailSyncError(str(error), "gmail_unavailable") from error
 
 
-async def sync_approved_senders(user_id: ObjectId, days_back: int = 7) -> dict:
-    db = get_database()
-    connection = await db.gmail_connections.find_one({"user_id": user_id})
-    if connection is None:
-        return {"discovered": 0, "queued": 0, "reauth_required": True}
-    approved_senders = {sender.lower() for sender in connection.get("approved_senders", [])}
-    if not connection.get("sync_enabled") or not approved_senders:
-        return {"discovered": 0, "queued": 0, "reauth_required": False}
-    try:
-        access_token = await _connection_access_token(connection)
-        result = await _discover_with_token(
-            user_id,
-            connection,
-            access_token,
-            days_back=days_back,
-            approved_senders=approved_senders,
-            trusted_senders_only=True,
-        )
-    except GmailOAuthError as error:
-        if error.code == "invalid_grant":
-            await _mark_connection_reauth(user_id)
-        raise
-    except GmailAPIError as error:
-        if error.status_code == 401:
-            await _mark_connection_reauth(user_id)
-        raise
-    await db.gmail_connections.update_one(
-        {"_id": connection["_id"], "user_id": user_id},
-        {
-            "$set": {
-                "last_sync_at": datetime.now(timezone.utc),
-                "last_sync_status": "complete",
-                "last_sync_error": None,
-                "status": "connected",
-            }
-        },
-    )
-    return result
-
-
 async def approve_sender(user_id: ObjectId, sender_email: str) -> dict:
     sender = sender_email.strip().lower()
     if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", sender):
@@ -311,37 +271,6 @@ async def process_queued_imports(user_id: ObjectId | None = None, limit: int = 1
     for item in pending:
         await process_import(item["user_id"], item["_id"])
     return len(pending)
-
-
-async def run_scheduled_gmail_sync() -> dict:
-    db = get_database()
-    connections = await db.gmail_connections.find(
-        {"sync_enabled": True, "approved_senders.0": {"$exists": True}}
-    ).to_list(None)
-    summary = {"accounts_checked": 0, "statements_queued": 0, "imports_processed": 0, "accounts_needing_reauth": 0}
-    for connection in connections:
-        summary["accounts_checked"] += 1
-        user_id = connection["user_id"]
-        try:
-            result = await sync_approved_senders(user_id, days_back=7)
-            summary["statements_queued"] += result["queued"]
-        except (GmailOAuthError, GmailAPIError, GmailSyncError) as error:
-            if isinstance(error, GmailOAuthError) and error.code == "invalid_grant":
-                await _mark_connection_reauth(user_id)
-                summary["accounts_needing_reauth"] += 1
-            else:
-                await db.gmail_connections.update_one(
-                    {"user_id": user_id},
-                    {
-                        "$set": {
-                            "last_sync_at": datetime.now(timezone.utc),
-                            "last_sync_status": "failed",
-                            "last_sync_error": "gmail_sync_failed",
-                        }
-                    },
-                )
-    summary["imports_processed"] = await process_queued_imports(limit=500)
-    return summary
 
 
 async def delete_gmail_derived_data(user_id: ObjectId) -> dict:
