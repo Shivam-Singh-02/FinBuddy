@@ -779,6 +779,14 @@ body { background: #f4f7f7; }
 .gmail-approved-senders { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; color: #52676d; font-size: .82rem; }
 .gmail-sender-chip { display: inline-flex; align-items: center; gap: 7px; padding: 5px 8px 5px 10px; border-radius: 20px; background: #edf5f1; color: #326a5e; }
 .gmail-sender-chip button { border: 0; background: transparent; color: inherit; font-size: 1rem; cursor: pointer; }
+.gmail-search-filters { display: grid; gap: 12px; padding: 16px; border: 1px solid #e5ecea; border-radius: 12px; background: #fbfdfc; }
+.gmail-search-filters h3 { margin: 0 0 4px; color: #243b3d; font-size: .95rem; }
+.gmail-search-filters p { max-width: 760px; margin: 0; color: #718188; font-size: .8rem; line-height: 1.5; }
+.gmail-search-filters form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; align-items: end; }
+.gmail-search-filters label { display: grid; gap: 6px; color: #52676d; font-size: .8rem; }
+.gmail-search-filters textarea { width: 100%; min-height: 76px; resize: vertical; border: 1px solid #dce5e3; border-radius: 9px; padding: 9px 11px; font: inherit; font-size: .82rem; }
+.gmail-search-filters form > small { grid-column: 1 / -1; color: #829097; font-size: .76rem; }
+.gmail-search-filters form > button { justify-self: start; }
 .gmail-sender-form { display: grid; gap: 8px; max-width: 460px; color: #52676d; font-size: .82rem; }
 .gmail-sender-form > div { display: flex; gap: 8px; }
 .gmail-sender-form input { min-width: 0; flex: 1; border: 1px solid #dce5e3; border-radius: 9px; padding: 10px 12px; font: inherit; }
@@ -905,6 +913,8 @@ body { background: #f4f7f7; }
   .gmail-connect-action { justify-content: flex-start; }
   .gmail-connect-action > small { text-align: left; }
   .gmail-review-panel .section-heading, .gmail-import-item { align-items: flex-start; flex-direction: column; }
+  .gmail-search-filters form { grid-template-columns: 1fr; }
+  .gmail-search-filters form > small { grid-column: auto; }
   .gmail-import-actions { justify-content: flex-start; }
   .analysis-grid, .overview-lower-grid { grid-template-columns: 1fr; }
 }

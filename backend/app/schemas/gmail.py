@@ -12,6 +12,30 @@ class GmailSenderRequest(BaseModel):
     sender_email: EmailStr
 
 
+class GmailSearchFiltersUpdate(BaseModel):
+    sender_addresses: list[EmailStr] = Field(default_factory=list, max_length=20)
+    subject_terms: list[str] = Field(default_factory=list, max_length=20)
+
+    @field_validator("sender_addresses", mode="before")
+    @classmethod
+    def normalize_sender_addresses(cls, values: list[str]) -> list[str]:
+        if not isinstance(values, list):
+            return values
+        return list(dict.fromkeys(str(value).strip().lower() for value in values))
+
+    @field_validator("subject_terms")
+    @classmethod
+    def normalize_subject_terms(cls, values: list[str]) -> list[str]:
+        normalized = []
+        for value in values:
+            term = " ".join(value.split()).strip()
+            if not term or len(term) > 100:
+                raise ValueError("Subject terms must contain 1 to 100 characters.")
+            if term.lower() not in {item.lower() for item in normalized}:
+                normalized.append(term)
+        return normalized
+
+
 class GmailStatementImportRequest(BaseModel):
     password: SecretStr | None = Field(default=None, max_length=256)
     password_format: Literal["idfc", "hdfc", "axis", "icici", "hsbc", "rbl"] | None = None

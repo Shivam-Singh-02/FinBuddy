@@ -109,7 +109,10 @@ def extract_statement_text(filename: str, content_type: str | None, file_bytes: 
     lowered_name = filename.lower()
 
     if content_type == "application/pdf" or lowered_name.endswith(".pdf"):
-        return _extract_pdf_text(file_bytes)
+        # Keep table columns aligned for statement transaction parsers. Pages
+        # whose PDF font resources break pypdf's layout mode fall back to plain
+        # text inside _extract_pdf_text.
+        return _extract_pdf_text(file_bytes, preserve_layout=True)
 
     if (
         content_type in SUPPORTED_CONTENT_TYPES
@@ -195,6 +198,7 @@ def detect_credit_card_details(statement_text: str, filename: str) -> tuple[str,
     lowered = statement_text.lower()
     issuers = {
         "SBI Card": ["sbi card", "state bank of india", "sbicard"],
+        "HSBC": ["hsbc", "hongkong and shanghai banking corporation"],
         "HDFC Bank": ["hdfc bank", "hdfc credit card"],
         "ICICI Bank": ["icici bank", "icici credit card"],
         "Axis Bank": ["axis bank", "axis credit card"],
@@ -280,7 +284,18 @@ async def build_expense_report(
 
 def _extract_pdf_text(file_bytes: bytes, *, preserve_layout: bool = False) -> str:
     reader = PdfReader(BytesIO(file_bytes))
-    pages = [page.extract_text(extraction_mode="layout" if preserve_layout else "plain") or "" for page in reader.pages]
+    pages: list[str] = []
+    for page in reader.pages:
+        try:
+            text = page.extract_text(extraction_mode="layout" if preserve_layout else "plain") or ""
+        except Exception:
+            if not preserve_layout:
+                raise
+            # Some bank PDFs reference fonts that pypdf's layout extractor
+            # cannot resolve. Preserve importability by falling back to the
+            # regular text extractor for that page.
+            text = page.extract_text(extraction_mode="plain") or ""
+        pages.append(text)
     return "\n".join(pages)[:MAX_EXTRACTED_CHARS]
 
 
