@@ -28,6 +28,7 @@ from app.services.gmail_oauth import (
     decrypt_refresh_token,
     refresh_access_token,
 )
+from app.services.user_pii import UserPIIError, build_statement_password
 
 
 MAX_DISCOVERY_MESSAGES = 100
@@ -247,15 +248,38 @@ async def process_import(user_id: ObjectId, import_id: ObjectId, statement_passw
             )
             return
 
-        result = await import_detected_card_statement(
-            user_id,
-            item["filename"],
-            item.get("mime_type"),
-            data,
-            source_provider="gmail",
-            gmail_import_id=item["_id"],
-            statement_password=statement_password,
-        )
+        try:
+            result = await import_detected_card_statement(
+                user_id,
+                item["filename"],
+                item.get("mime_type"),
+                data,
+                source_provider="gmail",
+                gmail_import_id=item["_id"],
+                statement_password=statement_password,
+            )
+        except StatementPasswordRequired:
+            if statement_password is not None:
+                raise
+            try:
+                statement_password = await _automatic_statement_password(user_id, item)
+            except UserPIIError as error:
+                if error.configuration_error:
+                    await _mark_import_failed(item, "password_configuration_error", str(error))
+                else:
+                    await _mark_import_needs_password(item, str(error))
+                return
+            if statement_password is None:
+                raise
+            result = await import_detected_card_statement(
+                user_id,
+                item["filename"],
+                item.get("mime_type"),
+                data,
+                source_provider="gmail",
+                gmail_import_id=item["_id"],
+                statement_password=statement_password,
+            )
         status = "needs_review" if result["card_detection"]["needs_review"] else "imported"
         await db.gmail_imports.update_one(
             {"_id": item["_id"], "user_id": user_id},
@@ -321,6 +345,73 @@ async def process_queued_imports(user_id: ObjectId | None = None, limit: int = 1
     for item in pending:
         await process_import(item["user_id"], item["_id"])
     return len(pending)
+
+
+async def _automatic_statement_password(user_id: ObjectId, item: dict) -> str | None:
+    sender = str(item.get("sender_email") or "").strip().lower()
+    connection = await get_database().gmail_connections.find_one({"user_id": user_id})
+    approved = {str(value).lower() for value in (connection or {}).get("approved_senders", [])}
+    if not item.get("sender_verified") or sender not in approved:
+        return None
+
+    password_format = _infer_password_format(sender, str(item.get("subject") or ""))
+    if password_format is None:
+        return None
+
+    db = get_database()
+    user = await db.users.find_one({"_id": user_id})
+    if user is None:
+        raise UserPIIError("Your account details are unavailable. Please sign in and try again.")
+
+    card = None
+    if password_format == "hsbc":
+        card = await _match_statement_card(db, user_id, item)
+    return build_statement_password(get_settings(), user, password_format, card)
+
+
+def _infer_password_format(sender: str, subject: str) -> str | None:
+    known_senders = {
+        "creditcardstatement@mail.hsbc.bank.in": "hsbc",
+        "statement@idfcfirst.bank.in": "idfc",
+        "emailstatements.cards@hdfcbank.bank.in": "hdfc",
+        "cc.statements@axis.bank.in": "axis",
+        "credit_cards@icici.bank.in": "icici",
+        "statements@rbl.bank.in": "rbl",
+    }
+    if sender in known_senders:
+        return known_senders[sender]
+    normalized_subject = re.sub(r"[^a-z0-9]+", " ", subject.lower()).strip()
+    for bank, password_format in (("hsbc", "hsbc"), ("idfc", "idfc"), ("hdfc", "hdfc"), ("axis", "axis"), ("icici", "icici"), ("rbl", "rbl")):
+        if bank in normalized_subject:
+            return password_format
+    return None
+
+
+async def _match_statement_card(db, user_id: ObjectId, item: dict) -> dict:
+    cards = await db.credit_cards.find({"user_id": user_id}).to_list(None)
+    hsbc_cards = [card for card in cards if "hsbc" in f"{card.get('issuer', '')} {card.get('name', '')}".lower()]
+    cards_with_digits = [card for card in hsbc_cards if card.get("encrypted_last_six")]
+    if not cards_with_digits:
+        raise UserPIIError("Add the last six digits for this HSBC card on the My Cards page first.")
+    if len(cards_with_digits) == 1:
+        return cards_with_digits[0]
+
+    subject = str(item.get("subject") or "").lower()
+    product_match = re.search(r"\(([^)]+)\)", subject)
+    product = product_match.group(1) if product_match else subject
+    ignored = {"hsbc", "credit", "card", "statement", "your", "the", "for", "and"}
+    product_tokens = {token for token in re.findall(r"[a-z0-9]+", product) if token not in ignored}
+    ranked = []
+    for card in cards_with_digits:
+        card_label = f"{card.get('issuer', '')} {card.get('name', '')} {card.get('statement_name', '')}"
+        card_tokens = {token for token in re.findall(r"[a-z0-9]+", card_label.lower()) if token not in ignored}
+        score = len(product_tokens & card_tokens)
+        if score:
+            ranked.append((score, card))
+    ranked.sort(key=lambda entry: entry[0], reverse=True)
+    if ranked and (len(ranked) == 1 or ranked[0][0] > ranked[1][0]):
+        return ranked[0][1]
+    raise UserPIIError("FinBuddy couldn’t match this HSBC statement to one saved card. Check the card name and digits on My Cards.")
 
 
 async def delete_gmail_derived_data(user_id: ObjectId) -> dict:
@@ -439,7 +530,7 @@ async def _upsert_candidate(
             {"user_id": user_id, "gmail_message_id": message_id, "part_id": part.get("partId", "0")}
         )
     if current:
-        if current["status"] == "candidate" and sender_approved and sender_verified:
+        if current["status"] in {"candidate", "failed", "needs_password"} and sender_approved and sender_verified:
             queued = await _queue_import(user_id, current["_id"])
             return current["_id"], queued
         return current["_id"], False

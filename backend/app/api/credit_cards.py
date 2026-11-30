@@ -5,16 +5,18 @@ from bson import ObjectId
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
 
 from app.core.security import get_current_user
+from app.core.config import get_settings
 from app.db.database import get_database
-from app.schemas.credit_card import CreditCardAnalysisResponse, CreditCardCategoryUpdate, CreditCardCreate, CreditCardResponse, CreditCardStatementResponse, CreditCardUpdate
+from app.schemas.credit_card import CreditCardAnalysisResponse, CreditCardCategoryUpdate, CreditCardCreate, CreditCardLastSixUpdate, CreditCardResponse, CreditCardStatementResponse, CreditCardUpdate
 from app.services.credit_card_statement_importer import StatementAlreadyImported, import_detected_card_statement
 from app.services.expense_tracker import ExpenseTrackerError, InvalidStatementPassword, StatementPasswordRequired, build_expense_report
+from app.services.user_pii import UserPIIError, encrypt_card_last_six
 
 router = APIRouter(prefix="/credit-cards", tags=["credit-cards"])
 
 
 def _card(doc: dict) -> CreditCardResponse:
-    return CreditCardResponse(id=str(doc["_id"]), issuer=doc["issuer"], name=doc["name"], last_four=doc.get("last_four"), credit_limit=doc.get("credit_limit"), billing_cycle_day=doc.get("billing_cycle_day"), payment_due_day=doc.get("payment_due_day"), created_at=doc["created_at"], updated_at=doc["updated_at"])
+    return CreditCardResponse(id=str(doc["_id"]), issuer=doc["issuer"], name=doc["name"], statement_name=doc.get("statement_name"), last_four=doc.get("last_four"), credit_limit=doc.get("credit_limit"), billing_cycle_day=doc.get("billing_cycle_day"), payment_due_day=doc.get("payment_due_day"), last_six_saved=bool(doc.get("encrypted_last_six")), created_at=doc["created_at"], updated_at=doc["updated_at"])
 
 
 def _statement(doc: dict) -> CreditCardStatementResponse:
@@ -85,13 +87,41 @@ async def update_card(card_id: str, payload: CreditCardUpdate, user=Depends(get_
     changes = payload.model_dump(exclude_unset=True)
     if not changes:
         return _card(card)
-    for key in ("issuer", "name"):
+    for key in ("issuer", "name", "statement_name"):
         if changes.get(key) is not None:
             changes[key] = changes[key].strip()
     changes["updated_at"] = datetime.now(timezone.utc)
     await get_database().credit_cards.update_one({"_id": card["_id"], "user_id": user["_id"]}, {"$set": changes})
     card.update(changes)
     return _card(card)
+
+
+@router.put("/{card_id}/password-details")
+async def save_card_password_details(card_id: str, payload: CreditCardLastSixUpdate, user=Depends(get_current_user)):
+    card = await _owned_card(card_id, user["_id"])
+    try:
+        encrypted_value = encrypt_card_last_six(get_settings(), user["_id"], card["_id"], payload.last_six)
+    except UserPIIError as error:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(error)) from error
+    await get_database().credit_cards.update_one(
+        {"_id": card["_id"], "user_id": user["_id"]},
+        {"$set": {"encrypted_last_six": encrypted_value, "updated_at": datetime.now(timezone.utc)}},
+    )
+    await get_database().gmail_imports.update_many(
+        {"user_id": user["_id"], "status": "needs_password"},
+        {"$set": {"attempt_count": 0, "updated_at": datetime.now(timezone.utc)}},
+    )
+    return {"saved": True, "last_six_saved": True}
+
+
+@router.delete("/{card_id}/password-details")
+async def delete_card_password_details(card_id: str, user=Depends(get_current_user)):
+    card = await _owned_card(card_id, user["_id"])
+    await get_database().credit_cards.update_one(
+        {"_id": card["_id"], "user_id": user["_id"]},
+        {"$unset": {"encrypted_last_six": ""}, "$set": {"updated_at": datetime.now(timezone.utc)}},
+    )
+    return {"deleted": True, "last_six_saved": False}
 
 
 @router.delete("/{card_id}", status_code=status.HTTP_204_NO_CONTENT)

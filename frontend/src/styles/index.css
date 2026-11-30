@@ -836,9 +836,12 @@ body { background: #f4f7f7; }
 .manual-card-form input, .detected-card-form input { min-width: 0; border: 1px solid #dce4e5; border-radius: 8px; color: #213943; background: #fff; padding: 10px; }
 .manual-card-form button, .detected-card-form button { align-self: end; }
 .card-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.cards-page-section { gap: 18px; }
+.cards-page-section > .section-heading { display: flex; align-items: center; justify-content: space-between; margin: 0; }
+.card-count-label { color: #718188; font-size: .82rem; }
 .credit-card-tile { min-height: 168px; display: flex; flex-direction: column; justify-content: space-between; padding: 18px; border-radius: 15px; text-decoration: none; color: #fff; background: linear-gradient(135deg, #214f4a, #163b3d); box-shadow: 0 8px 20px rgba(20, 63, 57, .10); transition: transform .16s ease, box-shadow .16s ease; }
-.credit-card-tile:nth-child(3n + 2) { background: linear-gradient(135deg, #3a5361, #233c49); }
-.credit-card-tile:nth-child(3n + 3) { background: linear-gradient(135deg, #62604b, #3f493d); }
+.credit-card-item:nth-child(3n + 2) .credit-card-tile { background: linear-gradient(135deg, #3a5361, #233c49); }
+.credit-card-item:nth-child(3n + 3) .credit-card-tile { background: linear-gradient(135deg, #62604b, #3f493d); }
 .credit-card-tile:hover { transform: translateY(-2px); box-shadow: 0 12px 24px rgba(20, 63, 57, .16); }
 .credit-card-tile-top, .credit-card-tile-bottom { display: flex; justify-content: space-between; align-items: center; color: #d5e6df; font-size: .76rem; }
 .credit-card-tile-name { font-size: 1.14rem; font-weight: 700; letter-spacing: -.02em; }
@@ -858,6 +861,32 @@ body { background: #f4f7f7; }
 .text-link, .back-link { color: #147767; font-weight: 700; font-size: .84rem; text-decoration: none; }
 .text-link:hover, .back-link:hover { text-decoration: underline; }
 .card-detail-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-bottom: 2px; }
+.card-toolbar-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.credit-card-item { display: grid; align-content: start; gap: 9px; }
+.card-password-editor { padding: 10px 12px; border: 1px solid #e4ecea; border-radius: 10px; background: #fff; }
+.card-password-editor form { display: grid; gap: 8px; }
+.card-password-editor form label { color: #52676d; font-size: .74rem; font-weight: 600; }
+.card-password-editor form input { width: 100%; margin-top: 5px; border: 1px solid #dce5e3; border-radius: 8px; padding: 8px 9px; color: #293f48; font: inherit; }
+.card-password-editor form > div, .card-password-editor-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.card-password-editor-actions { justify-content: space-between; }
+.card-password-editor-actions > span { color: #718188; font-size: .74rem; }
+.card-password-editor .is-danger { color: #a33f34; }
+.analysis-month-control { display: flex; align-items: center; justify-content: space-between; gap: 22px; padding: 20px 24px; border: 1px solid #dceae6; border-radius: 14px; background: linear-gradient(110deg, #f0f8f5, #fff 75%); }
+.analysis-month-control h2 { margin: 4px 0; color: #203b42; font-size: 1.25rem; }
+.analysis-month-control p { margin: 0; color: #718188; font-size: .82rem; }
+.analysis-month-control > label { display: grid; gap: 6px; min-width: 170px; color: #52676d; font-size: .78rem; font-weight: 600; }
+.analysis-month-control input { border: 1px solid #dce5e3; border-radius: 9px; padding: 9px 11px; color: #293f48; background: #fff; font: inherit; }
+.billing-cycle-list { display: grid; gap: 14px; }
+.billing-cycle-list > .section-heading { margin: 0; }
+.billing-cycle-list > .section-heading p { margin: 4px 0 0; color: #718188; font-size: .82rem; }
+.billing-cycle-card { display: grid; gap: 16px; }
+.billing-cycle-heading { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding-bottom: 12px; border-bottom: 1px solid #edf0f1; }
+.billing-cycle-heading h3 { margin: 4px 0 0; color: #293f48; font-size: 1rem; }
+.billing-cycle-heading > div:last-child { display: grid; justify-items: end; gap: 3px; }
+.billing-cycle-heading > div:last-child strong { color: #203b42; font-size: 1.05rem; }
+.billing-cycle-heading > div:last-child span { color: #829097; font-size: .76rem; }
+.upload-target-control { display: grid; gap: 6px; color: #52676d; font-size: .78rem; font-weight: 600; }
+.upload-target-control select { width: 100%; border: 1px solid #dce5e3; border-radius: 9px; padding: 10px 11px; color: #293f48; background: #fff; font: inherit; }
 .card-toolbar-actions { display: flex; align-items: center; gap: 16px; }
 .inline-upload-form { display: flex; align-items: center; gap: 8px; }
 .compact-file-picker { max-width: 230px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; border: 1px solid #dce4e5; border-radius: 9px; padding: 9px 12px; color: #5d6d74; font-size: .8rem; cursor: pointer; }
@@ -917,6 +946,10 @@ body { background: #f4f7f7; }
   .gmail-search-filters form > small { grid-column: auto; }
   .gmail-import-actions { justify-content: flex-start; }
   .analysis-grid, .overview-lower-grid { grid-template-columns: 1fr; }
+  .analysis-month-control { align-items: stretch; flex-direction: column; }
+  .analysis-month-control > label { width: 100%; }
+  .billing-cycle-heading { align-items: flex-start; flex-direction: column; }
+  .billing-cycle-heading > div:last-child { justify-items: start; }
 }
 @media (max-width: 560px) {
   .app-main { padding: 22px 14px 32px; }
@@ -936,6 +969,8 @@ body { background: #f4f7f7; }
   .import-success { align-items: flex-start; flex-direction: column; }
   .workspace-intro { align-items: flex-start; flex-direction: column; }
   .section-heading { align-items: flex-start; flex-direction: column; }
+  .cards-page-section > .section-heading { align-items: flex-start; flex-direction: row; }
+  .card-toolbar-actions { width: 100%; }
   .transaction-toolbar { width: 100%; align-items: flex-end; flex-wrap: wrap; gap: 10px; }
   .transaction-control { flex: 1 1 140px; }
   .transaction-control select { width: 100%; min-width: 0; max-width: none; }

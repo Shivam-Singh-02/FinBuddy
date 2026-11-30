@@ -3,8 +3,8 @@ import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
 import { ApiError } from "../api/client";
-import { approveGmailSender, beginGmailConnection, createCreditCard, deleteCreditCard, deleteGmailDerivedData, deleteGmailPasswordDetails, discoverGmailStatements, disconnectGmail, fetchCardAnalysis, fetchCreditCards, fetchGmailConnection, fetchGmailImports, fetchGmailPasswordDetails, ignoreGmailImport, importAndDetectCardStatement, importCardStatement, queueGmailImport, removeGmailSender, saveGmailPasswordDetails, saveGmailSearchFilters, updateCardTransactionCategory, updateCreditCard, type GmailConnectionStatus, type GmailImport, type GmailPasswordDetailsStatus, type GmailPasswordFormat } from "../api/finance";
-import type { CardAnalysis, CreditCard } from "../api/types";
+import { approveGmailSender, beginGmailConnection, deleteCardLastSix, deleteCreditCard, deleteGmailDerivedData, deleteGmailPasswordDetails, discoverGmailStatements, disconnectGmail, fetchCardAnalysis, fetchCardStatements, fetchCreditCards, fetchGmailConnection, fetchGmailImports, fetchGmailPasswordDetails, ignoreGmailImport, importAndDetectCardStatement, importCardStatement, queueGmailImport, removeGmailSender, saveCardLastSix, saveGmailPasswordDetails, saveGmailSearchFilters, updateCardTransactionCategory, updateCreditCard, type GmailConnectionStatus, type GmailImport, type GmailPasswordDetailsStatus, type GmailPasswordFormat } from "../api/finance";
+import type { CardAnalysis, CreditCard, CreditCardStatement } from "../api/types";
 import { useAuth } from "../contexts/AuthContext";
 import { AppShell } from "../layouts/AppShell";
 import { formatCurrency, formatDate } from "../utils/format";
@@ -36,12 +36,13 @@ export function CreditCardsPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const overall = location.pathname === "/credit-cards/analysis";
+  const importPage = location.pathname === "/credit-cards/import";
   const [cards, setCards] = useState<CreditCard[]>([]);
   const [analysis, setAnalysis] = useState<CardAnalysis | null>(null);
-  const [issuer, setIssuer] = useState("");
-  const [name, setName] = useState("");
-  const [lastFour, setLastFour] = useState("");
-  const [limit, setLimit] = useState("");
+  const [statements, setStatements] = useState<CreditCardStatement[]>([]);
+  const [availableMonths, setAvailableMonths] = useState<string[]>([]);
+  const [monthlyTrend, setMonthlyTrend] = useState<Array<{ month: string; total: number }>>([]);
+  const [selectedMonth, setSelectedMonth] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -49,6 +50,8 @@ export function CreditCardsPage() {
   const [reviewIssuer, setReviewIssuer] = useState("");
   const [reviewName, setReviewName] = useState("");
   const [reviewLastFour, setReviewLastFour] = useState("");
+  const [uploadCardId, setUploadCardId] = useState(new URLSearchParams(location.search).get("cardId") ?? "");
+  const [statementNameInput, setStatementNameInput] = useState("");
   const [gmailConnection, setGmailConnection] = useState<GmailConnectionStatus | null>(null);
   const [gmailImports, setGmailImports] = useState<GmailImport[]>([]);
   const [gmailPasswords, setGmailPasswords] = useState<Record<string, string>>({});
@@ -60,20 +63,27 @@ export function CreditCardsPage() {
   const [gmailNotice, setGmailNotice] = useState("");
   const [passwordDetails, setPasswordDetails] = useState<GmailPasswordDetailsStatus | null>(null);
   const [dateOfBirth, setDateOfBirth] = useState("");
-  const [primaryCardLastSix, setPrimaryCardLastSix] = useState("");
+  const [editingCardId, setEditingCardId] = useState("");
+  const [cardLastSixInput, setCardLastSixInput] = useState("");
   const [passwordDetailsBusy, setPasswordDetailsBusy] = useState(false);
   const [passwordDetailsError, setPasswordDetailsError] = useState("");
   const [passwordDetailsNotice, setPasswordDetailsNotice] = useState("");
 
   useEffect(() => {
-    if (!token) return;
+    if (!token || !importPage) return;
     void fetchGmailConnection(token)
       .then(setGmailConnection)
       .catch((value) => setGmailError(value instanceof ApiError ? value.message : "Unable to check Gmail connection."));
     void fetchGmailPasswordDetails(token)
       .then(setPasswordDetails)
       .catch((value) => setPasswordDetailsError(value instanceof ApiError ? value.message : "Unable to check saved statement password details."));
-  }, [token]);
+  }, [token, importPage]);
+
+  useEffect(() => {
+    setUploadCardId(new URLSearchParams(location.search).get("cardId") ?? "");
+    setNotice(null);
+    setFile(null);
+  }, [location.pathname, location.search]);
 
   useEffect(() => {
     if (!gmailConnection) return;
@@ -82,10 +92,10 @@ export function CreditCardsPage() {
   }, [gmailConnection]);
 
   const reloadGmailImports = useCallback(async () => {
-    if (!token || !gmailConnection?.connected) { setGmailImports([]); return; }
+    if (!token || !importPage || !gmailConnection?.connected) { setGmailImports([]); return; }
     try { setGmailImports(await fetchGmailImports(token)); }
     catch (value) { setGmailError(value instanceof ApiError ? value.message : "Unable to load Gmail statement candidates."); }
-  }, [token, gmailConnection?.connected]);
+  }, [token, importPage, gmailConnection?.connected]);
 
   useEffect(() => { void reloadGmailImports(); }, [reloadGmailImports]);
   useEffect(() => {
@@ -98,13 +108,37 @@ export function CreditCardsPage() {
     if (!token) return;
     setError("");
     try {
-      const [cardList, report] = await Promise.all([fetchCreditCards(token), fetchCardAnalysis(token, cardId)]);
+      const cardList = await fetchCreditCards(token);
       setCards(cardList);
-      setAnalysis(report);
+      if (cardId) {
+        const [report, cardStatements] = await Promise.all([
+          fetchCardAnalysis(token, cardId),
+          fetchCardStatements(token, cardId),
+        ]);
+        setAnalysis(report);
+        setStatements(cardStatements);
+        setMonthlyTrend(report.monthly_trend);
+      } else if (overall) {
+        const allMonths = await fetchCardAnalysis(token);
+        const months = allMonths.monthly_trend.map((item) => item.month).sort();
+        setAvailableMonths(months);
+        setMonthlyTrend(allMonths.monthly_trend);
+        const month = selectedMonth || months[months.length - 1] || new Date().toISOString().slice(0, 7);
+        if (!selectedMonth) setSelectedMonth(month);
+        const [year, monthNumber] = month.split("-").map(Number);
+        const fromDate = `${year}-${String(monthNumber).padStart(2, "0")}-01`;
+        const toDate = `${year}-${String(monthNumber).padStart(2, "0")}-${String(new Date(year, monthNumber, 0).getDate()).padStart(2, "0")}`;
+        setAnalysis(await fetchCardAnalysis(token, undefined, fromDate, toDate));
+        setStatements([]);
+      } else {
+        setAnalysis(null);
+        setStatements([]);
+        setMonthlyTrend([]);
+      }
     } catch (value) {
       setError(value instanceof ApiError ? value.message : "Unable to load card data.");
     }
-  }, [token, cardId]);
+  }, [token, cardId, overall, selectedMonth]);
 
   useEffect(() => { void reload(); }, [reload]);
 
@@ -177,9 +211,9 @@ export function CreditCardsPage() {
     if (!token) return;
     setPasswordDetailsBusy(true); setPasswordDetailsError(""); setPasswordDetailsNotice("");
     try {
-      const result = await saveGmailPasswordDetails(token, dateOfBirth, primaryCardLastSix);
+      const result = await saveGmailPasswordDetails(token, dateOfBirth);
       setPasswordDetails(result);
-      setDateOfBirth(""); setPrimaryCardLastSix("");
+      setDateOfBirth("");
       setGmailPasswords({});
       setPasswordDetailsNotice("Your statement password details are encrypted and saved.");
     } catch (value) {
@@ -188,11 +222,11 @@ export function CreditCardsPage() {
   }
 
   async function handleDeletePasswordDetails() {
-    if (!token || !window.confirm("Remove your saved date of birth and primary card digits? Imported statements will remain.")) return;
+    if (!token || !window.confirm("Remove your saved date of birth? Card digits saved on individual cards will remain.")) return;
     setPasswordDetailsBusy(true); setPasswordDetailsError(""); setPasswordDetailsNotice("");
     try {
       await deleteGmailPasswordDetails(token);
-      setPasswordDetails({ date_of_birth_saved: false, primary_card_last_six_saved: false });
+      setPasswordDetails({ date_of_birth_saved: false });
       setGmailPasswords({});
       setPasswordDetailsNotice("Saved statement password details removed.");
     } catch (value) {
@@ -200,12 +234,34 @@ export function CreditCardsPage() {
     } finally { setPasswordDetailsBusy(false); }
   }
 
-  async function handleImportWithSavedDetails(importId: string, passwordFormat: GmailPasswordFormat) {
+  async function handleImportWithSavedDetails(importId: string, passwordFormat: GmailPasswordFormat, selectedCardId?: string) {
     if (!token) return;
     await handleGmailImport(async () => {
-      await queueGmailImport(token, importId, undefined, passwordFormat);
+      await queueGmailImport(token, importId, undefined, passwordFormat, selectedCardId);
       setGmailPasswords((current) => { const remaining = { ...current }; delete remaining[importId]; return remaining; });
     });
+  }
+
+  async function handleSaveCardDetails(event: FormEvent, card: CreditCard) {
+    event.preventDefault();
+    const statementName = statementNameInput.trim();
+    if (!token || statementName.length < 2 || (cardLastSixInput.length > 0 && cardLastSixInput.length !== 6)) return;
+    setBusy(true); setError("");
+    try {
+      await updateCreditCard(token, card.id, { statement_name: statementName });
+      if (cardLastSixInput.length === 6) await saveCardLastSix(token, card.id, cardLastSixInput);
+      setCardLastSixInput(""); setStatementNameInput(""); setEditingCardId("");
+      await reload();
+    } catch (value) { setError(value instanceof ApiError ? value.message : "Unable to save card details."); }
+    finally { setBusy(false); }
+  }
+
+  async function handleRemoveCardDigits(card: CreditCard) {
+    if (!token || !window.confirm(`Remove saved password digits for ${card.name}?`)) return;
+    setBusy(true); setError("");
+    try { await deleteCardLastSix(token, card.id); await reload(); }
+    catch (value) { setError(value instanceof ApiError ? value.message : "Unable to remove saved card digits."); }
+    finally { setBusy(false); }
   }
 
   async function handleApproveSender(sender: string) {
@@ -219,38 +275,27 @@ export function CreditCardsPage() {
     await handleGmailImport(async () => { await deleteGmailDerivedData(token); setGmailImports([]); });
   }
 
-  async function handleManualCreate(event: FormEvent) {
-    event.preventDefault();
-    if (!token) return;
-    setBusy(true); setError("");
-    try {
-      await createCreditCard(token, { issuer, name, last_four: lastFour || undefined, credit_limit: limit ? Number(limit) : undefined });
-      setIssuer(""); setName(""); setLastFour(""); setLimit("");
-      await reload();
-    } catch (value) { setError(value instanceof ApiError ? value.message : "Unable to add the card."); }
-    finally { setBusy(false); }
-  }
-
   async function handleAutoImport(event: FormEvent) {
     event.preventDefault();
     if (!token || !file) return;
+    const targetCard = uploadCardId ? cards.find((card) => card.id === uploadCardId) : undefined;
+    if (uploadCardId && !targetCard) {
+      setError("The selected card is unavailable. Choose another card or use automatic detection.");
+      return;
+    }
     setBusy(true); setError(""); setNotice(null);
     try {
-      const result = await importAndDetectCardStatement(token, file);
-      setNotice({ card: result.card, needsReview: result.card_detection?.needs_review ?? false, reason: result.card_detection?.reason });
-      setReviewIssuer(result.card.issuer); setReviewName(result.card.name); setReviewLastFour(result.card.last_four ?? "");
+      if (targetCard) {
+        await importCardStatement(token, targetCard.id, file);
+        setNotice({ card: targetCard, needsReview: false, reason: `Statement imported to ${targetCard.name}.` });
+      } else {
+        const result = await importAndDetectCardStatement(token, file);
+        setNotice({ card: result.card, needsReview: result.card_detection?.needs_review ?? false, reason: result.card_detection?.reason });
+        setReviewIssuer(result.card.issuer); setReviewName(result.card.name); setReviewLastFour(result.card.last_four ?? "");
+      }
       setFile(null);
       await reload();
     } catch (value) { setError(value instanceof ApiError ? value.message : "Unable to analyze this statement."); }
-    finally { setBusy(false); }
-  }
-
-  async function handleSelectedImport(event: FormEvent) {
-    event.preventDefault();
-    if (!token || !cardId || !file) return;
-    setBusy(true); setError("");
-    try { await importCardStatement(token, cardId, file); setFile(null); await reload(); }
-    catch (value) { setError(value instanceof ApiError ? value.message : "Unable to import the statement."); }
     finally { setBusy(false); }
   }
 
@@ -286,8 +331,8 @@ export function CreditCardsPage() {
   }
 
   const selectedCard = cards.find((card) => card.id === cardId);
-  const title = overall ? "Card overview" : selectedCard?.name ?? "Credit cards";
-  const description = overall ? "Compare spending across all your cards." : selectedCard ? `${selectedCard.issuer}${selectedCard.last_four ? ` · ending ${selectedCard.last_four}` : ""}` : "Add a statement to get your card analysis started.";
+  const title = importPage ? "Import statements" : overall ? "Overall analysis" : selectedCard?.name ?? "My cards";
+  const description = importPage ? "Upload statements or find them in Gmail." : overall ? "Review card spending by month across your wallet." : selectedCard ? `${selectedCard.issuer}${selectedCard.last_four ? ` · ending ${selectedCard.last_four}` : ""}` : "Your credit card wallet.";
   const gmailResult = new URLSearchParams(location.search).get("gmail");
   const gmailReason = new URLSearchParams(location.search).get("reason");
   const gmailCallbackMessage = gmailResult === "connected"
@@ -301,10 +346,11 @@ export function CreditCardsPage() {
     {error ? <div className="alert-banner" role="alert">{error}</div> : null}
     {!cardId ? <>
       <div className="section-tabs" role="tablist" aria-label="Credit card views">
-        <Link to="/credit-cards" className={!overall ? "section-tab is-active" : "section-tab"}>My cards <span>{cards.length}</span></Link>
+        <Link to="/credit-cards" className={!overall && !importPage ? "section-tab is-active" : "section-tab"}>My cards <span>{cards.length}</span></Link>
         <Link to="/credit-cards/analysis" className={overall ? "section-tab is-active" : "section-tab"}>Overall analysis</Link>
+        <Link to="/credit-cards/import" className={importPage ? "section-tab is-active" : "section-tab"}>Import statements</Link>
       </div>
-      {!overall ? <>
+      {importPage ? <>
         <section className="panel gmail-connect-panel" aria-labelledby="gmail-connect-title">
           <div className="gmail-connect-copy"><span className="eyebrow">Statement import</span><h2 id="gmail-connect-title">Connect Gmail</h2><p>Google grants FinBuddy read-only access to Gmail messages. When you sync, FinBuddy checks recent emails for card statements. Disconnecting stops future access; statements already imported remain in your account.</p></div>
           <div className="gmail-connect-action">
@@ -316,7 +362,7 @@ export function CreditCardsPage() {
         </section>
         {!gmailConnection?.connected && passwordDetails?.date_of_birth_saved ? <section className="panel gmail-password-details" aria-label="Saved statement password details"><p>Encrypted statement password details are saved.</p><button className="text-button" type="button" onClick={() => void handleDeletePasswordDetails()} disabled={passwordDetailsBusy}>Remove saved details</button>{passwordDetailsError ? <p className="gmail-inline-message is-error" role="alert">{passwordDetailsError}</p> : null}{passwordDetailsNotice ? <p className="gmail-inline-message" role="status">{passwordDetailsNotice}</p> : null}</section> : null}
         {gmailConnection?.connected ? <section className="panel gmail-review-panel" aria-labelledby="gmail-review-title">
-          <div className="section-heading"><div><span className="eyebrow">Inbox review</span><h2 id="gmail-review-title">Find card statements</h2><p>Sync when you’re ready. FinBuddy checks the last six months; statements from trusted senders are queued for import, and other matches wait for your review.</p></div><button className="primary-button" type="button" disabled={gmailBusy || gmailConnection.status === "reauth_required"} onClick={() => void handleDiscoverGmail()}>{gmailBusy ? "Syncing Gmail…" : "Sync Gmail now"}</button></div>
+          <div className="section-heading"><div><span className="eyebrow">Inbox review</span><h2 id="gmail-review-title">Find card statements</h2><p>Sync checks the last six months. Trusted senders are queued automatically, and saved DOB plus card digits let FinBuddy try supported bank password patterns. Other matches wait for review.</p></div><button className="primary-button" type="button" disabled={gmailBusy || gmailConnection.status === "reauth_required"} onClick={() => void handleDiscoverGmail()}>{gmailBusy ? "Syncing Gmail…" : "Sync Gmail now"}</button></div>
           {gmailConnection.last_sync_at ? <small>Last checked: {formatDate(gmailConnection.last_sync_at)}</small> : null}
           {gmailNotice ? <p className="gmail-inline-message" role="status">{gmailNotice}</p> : null}
           {(gmailConnection.approved_senders ?? []).length ? <div className="gmail-approved-senders"><strong>Trusted statement senders</strong>{gmailConnection.approved_senders?.map((sender) => <span className="gmail-sender-chip" key={sender}>{sender}<button type="button" aria-label={`Remove ${sender} from trusted senders`} onClick={() => token && void handleGmailImport(async () => { await removeGmailSender(token, sender); setGmailConnection((current) => current ? { ...current, approved_senders: current.approved_senders?.filter((value) => value !== sender), sync_enabled: (current.approved_senders?.length ?? 1) > 1 } : current); })}>×</button></span>)}</div> : null}
@@ -330,39 +376,50 @@ export function CreditCardsPage() {
             </form>
           </section>
           <section className="gmail-password-details" aria-labelledby="gmail-password-details-title">
-            <div><h3 id="gmail-password-details-title">Statement password details</h3><p>Save your date of birth and primary card’s last six digits to generate supported bank passwords. They are encrypted before storage and used only when unlocking a statement.</p></div>
+            <div><h3 id="gmail-password-details-title">Statement password details</h3><p>Save your date of birth for supported bank password formats. Card-specific digits are saved separately on each card and encrypted before storage.</p></div>
             {passwordDetails?.date_of_birth_saved ? <p className="gmail-password-details-status">Saved encrypted details are ready for statement imports.</p> : null}
             <form className="gmail-password-details-form" onSubmit={(event) => void handleSavePasswordDetails(event)}>
               <label>Date of birth<input type="date" autoComplete="off" value={dateOfBirth} onChange={(event) => setDateOfBirth(event.target.value)} required disabled={passwordDetailsBusy} /></label>
-              <label>Primary credit card last six digits<input type="password" inputMode="numeric" autoComplete="off" maxLength={6} pattern="[0-9]{6}" value={primaryCardLastSix} onChange={(event) => setPrimaryCardLastSix(event.target.value.replace(/\D/g, ""))} required disabled={passwordDetailsBusy} /></label>
-              <button className="secondary-button" type="submit" disabled={passwordDetailsBusy || !dateOfBirth || primaryCardLastSix.length !== 6}>{passwordDetailsBusy ? "Saving…" : passwordDetails?.date_of_birth_saved ? "Replace saved details" : "Save encrypted details"}</button>
+              <button className="secondary-button" type="submit" disabled={passwordDetailsBusy || !dateOfBirth}>{passwordDetailsBusy ? "Saving…" : passwordDetails?.date_of_birth_saved ? "Replace saved date of birth" : "Save encrypted date of birth"}</button>
               {passwordDetails?.date_of_birth_saved ? <button className="text-button" type="button" disabled={passwordDetailsBusy} onClick={() => void handleDeletePasswordDetails()}>Remove saved details</button> : null}
             </form>
             {passwordDetailsError ? <p className="gmail-inline-message is-error" role="alert">{passwordDetailsError}</p> : null}
             {passwordDetailsNotice ? <p className="gmail-inline-message" role="status">{passwordDetailsNotice}</p> : null}
           </section>
           <form className="gmail-sender-form" onSubmit={(event) => { event.preventDefault(); if (senderInput.trim()) void handleApproveSender(senderInput.trim()); setSenderInput(""); }}><label htmlFor="gmail-sender">Auto-import this sender’s statements when you sync</label><div><input id="gmail-sender" type="email" placeholder="statements@bank.com" value={senderInput} onChange={(event) => setSenderInput(event.target.value)} required /><button className="secondary-button" disabled={gmailBusy}>Trust sender</button></div></form>
-          <div className="gmail-import-list">{gmailImports.length ? gmailImports.map((item) => <article className="gmail-import-item" key={item.id}><div><strong>{item.filename}</strong><p>{item.sender_email} · {item.subject || "Card statement"}</p><small>{formatDate(item.received_at)} · {item.sender_verified ? "sender authentication passed" : "sender could not be verified"} · {item.status.replace(/_/g, " ")}</small>{item.error_message ? <small className="gmail-inline-message is-error">{item.error_message}</small> : null}{item.status === "needs_password" ? <small>FinBuddy uses a password for this import only. Manual passwords are not saved.</small> : null}{item.card_detection_reason ? <small>{item.card_detection_reason}</small> : null}</div><div className="gmail-import-actions">{item.card_id && item.status !== "candidate" ? <Link className="text-link" to={`/credit-cards/${item.card_id}`}>View card</Link> : null}{["candidate", "failed"].includes(item.status) ? <><button className="secondary-button" type="button" disabled={gmailBusy} onClick={() => token && void handleGmailImport(() => queueGmailImport(token, item.id))}>Import</button><button className="text-button" type="button" disabled={gmailBusy || !item.sender_verified || gmailConnection.approved_senders?.includes(item.sender_email)} onClick={() => void handleApproveSender(item.sender_email)}>Trust sender</button><button className="text-button" type="button" disabled={gmailBusy} onClick={() => token && void handleGmailImport(() => ignoreGmailImport(token, item.id))}>Ignore</button></> : null}{item.status === "needs_password" ? <div className="gmail-password-form"><label htmlFor={`gmail-password-${item.id}`}>Statement PDF password</label><input id={`gmail-password-${item.id}`} type="password" autoComplete="off" value={gmailPasswords[item.id] ?? ""} onChange={(event) => setGmailPasswords((current) => ({...current, [item.id]: event.target.value}))} /><GmailPasswordHelper item={item} disabled={gmailBusy || !passwordDetails?.date_of_birth_saved || !passwordDetails?.primary_card_last_six_saved} onUse={(format) => void handleImportWithSavedDetails(item.id, format)} hasSavedDetails={Boolean(passwordDetails?.date_of_birth_saved && passwordDetails?.primary_card_last_six_saved)} /><button className="secondary-button" type="button" disabled={gmailBusy || !gmailPasswords[item.id] || !token} onClick={() => { const password = gmailPasswords[item.id] ?? ""; if (!token || !password) return; void handleGmailImport(async () => { await queueGmailImport(token, item.id, password); setGmailPasswords((current) => { const remaining = { ...current }; delete remaining[item.id]; return remaining; }); }); }}>Unlock and import</button></div> : null}</div></article>) : <p className="gmail-empty">No statement candidates yet. Search Gmail to find recent statements.</p>}</div>
+          <div className="gmail-import-list">{gmailImports.length ? gmailImports.map((item) => <article className="gmail-import-item" key={item.id}><div><strong>{item.filename}</strong><p>{item.sender_email} · {item.subject || "Card statement"}</p><small>{formatDate(item.received_at)} · {item.sender_verified ? "sender authentication passed" : "sender could not be verified"} · {item.status.replace(/_/g, " ")}</small>{item.error_message ? <small className="gmail-inline-message is-error">{item.error_message}</small> : null}{item.status === "needs_password" ? <small>FinBuddy uses a password for this import only. Manual passwords are not saved.</small> : null}{item.card_detection_reason ? <small>{item.card_detection_reason}</small> : null}</div><div className="gmail-import-actions">{item.card_id && item.status !== "candidate" ? <Link className="text-link" to={`/credit-cards/${item.card_id}`}>View card</Link> : null}{["candidate", "failed"].includes(item.status) ? <><button className="secondary-button" type="button" disabled={gmailBusy} onClick={() => token && void handleGmailImport(() => queueGmailImport(token, item.id))}>Import</button><button className="text-button" type="button" disabled={gmailBusy || !item.sender_verified || gmailConnection.approved_senders?.includes(item.sender_email)} onClick={() => void handleApproveSender(item.sender_email)}>Trust sender</button><button className="text-button" type="button" disabled={gmailBusy} onClick={() => token && void handleGmailImport(() => ignoreGmailImport(token, item.id))}>Ignore</button></> : null}{item.status === "needs_password" ? <div className="gmail-password-form"><label htmlFor={`gmail-password-${item.id}`}>Statement PDF password</label><input id={`gmail-password-${item.id}`} type="password" autoComplete="off" value={gmailPasswords[item.id] ?? ""} onChange={(event) => setGmailPasswords((current) => ({...current, [item.id]: event.target.value}))} /><GmailPasswordHelper item={item} cards={cards} disabled={gmailBusy || !passwordDetails?.date_of_birth_saved} onUse={(format, selectedCardId) => void handleImportWithSavedDetails(item.id, format, selectedCardId)} hasSavedDetails={Boolean(passwordDetails?.date_of_birth_saved)} /><button className="secondary-button" type="button" disabled={gmailBusy || !gmailPasswords[item.id] || !token} onClick={() => { const password = gmailPasswords[item.id] ?? ""; if (!token || !password) return; void handleGmailImport(async () => { await queueGmailImport(token, item.id, password); setGmailPasswords((current) => { const remaining = { ...current }; delete remaining[item.id]; return remaining; }); }); }}>Unlock and import</button></div> : null}</div></article>) : <p className="gmail-empty">No statement candidates yet. Search Gmail to find recent statements.</p>}</div>
           <button className="danger-button" type="button" onClick={() => void handleDeleteGmailData()} disabled={gmailBusy}>Delete Gmail-imported statements</button>
         </section> : null}
         <section className="upload-card">
-          <div className="upload-card-copy"><span className="eyebrow">Start with a statement</span><h2>See where your card spend goes</h2><p>Upload a PDF or spreadsheet. FinBuddy will identify the card details and organize its transactions.</p></div>
+          <div className="upload-card-copy"><span className="eyebrow">Statement upload</span><h2>Import a card statement</h2><p>Choose a card or let FinBuddy detect it from the statement. PDF and Excel statements are supported.</p></div>
           <form className="statement-dropzone" onSubmit={handleAutoImport}>
+            <label className="upload-target-control">Add statement to<select value={uploadCardId} onChange={(event) => setUploadCardId(event.target.value)}><option value="">Automatically detect card</option>{cards.map((card) => <option key={card.id} value={card.id}>{card.name}{card.last_four ? ` · •••• ${card.last_four}` : ""}</option>)}</select></label>
             <label className="file-picker"><span className="file-picker-icon" aria-hidden="true">↑</span><span><strong>{file?.name ?? "Choose a statement"}</strong><small>PDF, XLS, or XLSX · up to 20 MB</small></span><input type="file" accept=".pdf,.xlsx,.xls,application/pdf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" onChange={(event) => setFile(event.target.files?.[0] ?? null)} required /></label>
-            <button className="primary-button" type="submit" disabled={busy || !file}>{busy ? "Reading statement…" : "Analyze statement"}</button>
+            <button className="primary-button" type="submit" disabled={busy || !file}>{busy ? "Reading statement…" : uploadCardId ? "Import to card" : "Analyze statement"}</button>
           </form>
         </section>
         {notice ? <section className={notice.needsReview ? "detection-review" : "import-success"}>
           <div className="detection-status"><span className="status-icon" aria-hidden="true">{notice.needsReview ? "!" : "✓"}</span><div><strong>{notice.needsReview ? "Review detected card details" : "Statement imported"}</strong><p>{notice.reason ?? `${notice.card.issuer} · ${notice.card.last_four ? `ending ${notice.card.last_four}` : notice.card.name}`}</p></div></div>
           {notice.needsReview ? <form className="detected-card-form" onSubmit={(event) => void saveDetectedCard(event)}><label>Issuer<input value={reviewIssuer} onChange={(event) => setReviewIssuer(event.target.value)} required /></label><label>Card name<input value={reviewName} onChange={(event) => setReviewName(event.target.value)} required /></label><label>Last four digits<input value={reviewLastFour} maxLength={4} onChange={(event) => setReviewLastFour(event.target.value.replace(/\D/g, ""))} /></label><button className="secondary-button" disabled={busy}>Save card details</button></form> : <Link to={`/credit-cards/${notice.card.id}`} className="text-link">Open card analysis →</Link>}
         </section> : null}
-        <section className="page-section"><div className="section-heading"><div><span className="eyebrow">Your wallet</span><h2>Cards</h2></div><details className="manual-card-disclosure"><summary>Add card manually</summary><form className="manual-card-form" onSubmit={(event) => void handleManualCreate(event)}><label>Issuer<input value={issuer} onChange={(event) => setIssuer(event.target.value)} placeholder="e.g. HDFC Bank" required /></label><label>Card name<input value={name} onChange={(event) => setName(event.target.value)} placeholder="e.g. Regalia Gold" required /></label><label>Last four<input value={lastFour} maxLength={4} onChange={(event) => setLastFour(event.target.value.replace(/\D/g, ""))} /></label><label>Credit limit<input type="number" min="1" value={limit} onChange={(event) => setLimit(event.target.value)} placeholder="Optional" /></label><button className="primary-button" disabled={busy}>Add card</button></form></details></div>
-          {cards.length ? <div className="card-grid">{cards.map((card) => <Link to={`/credit-cards/${card.id}`} className="credit-card-tile" key={card.id}><div className="credit-card-tile-top"><span className="card-chip" aria-hidden="true" /><span className="card-brand">{card.issuer}</span></div><div className="credit-card-tile-name">{card.name}</div><div className="credit-card-tile-bottom"><span>{card.last_four ? `•••• ${card.last_four}` : "Card details"}</span><span aria-hidden="true">→</span></div></Link>)}</div> : <div className="empty-state"><span className="empty-state-icon">▤</span><h3>No cards yet</h3><p>Upload your first statement and we’ll create the card from its details.</p></div>}
-        </section>
-      </> : <AnalysisView analysis={analysis} cards={cards} onCategoryChange={changeCategory} />}
+      </> : overall ? <AnalysisView analysis={analysis} cards={cards} onCategoryChange={changeCategory} selectedMonth={selectedMonth} availableMonths={availableMonths} monthlyTrend={monthlyTrend} onMonthChange={setSelectedMonth} /> : <section className="page-section cards-page-section">
+        <div className="section-heading"><div><span className="eyebrow">Your wallet</span><h2>Cards</h2></div><span className="card-count-label">{cards.length} {cards.length === 1 ? "card" : "cards"}</span></div>
+        {cards.length ? <div className="card-grid">{cards.map((card) => <article className="credit-card-item" key={card.id}>
+          <Link to={`/credit-cards/${card.id}`} className="credit-card-tile"><div className="credit-card-tile-top"><span className="card-chip" aria-hidden="true" /><span className="card-brand">{card.issuer}</span></div><div className="credit-card-tile-name">{card.name}</div><div className="credit-card-tile-bottom"><span>{card.last_four ? `•••• ${card.last_four}` : "Card details"}</span><span aria-hidden="true">→</span></div></Link>
+          <div className="card-password-editor">
+            {editingCardId === card.id ? <form onSubmit={(event) => void handleSaveCardDetails(event, card)}>
+              <label htmlFor={`card-statement-name-${card.id}`}>Statement name for matching</label>
+              <input id={`card-statement-name-${card.id}`} type="text" maxLength={120} value={statementNameInput} onChange={(event) => setStatementNameInput(event.target.value)} placeholder="e.g. HSBC RuPay" required />
+              <label htmlFor={`card-last-six-${card.id}`}>Last six digits for statement password</label>
+              <input id={`card-last-six-${card.id}`} type="password" inputMode="numeric" autoComplete="off" maxLength={6} pattern="[0-9]{6}" value={cardLastSixInput} onChange={(event) => setCardLastSixInput(event.target.value.replace(/\D/g, ""))} placeholder={card.last_six_saved ? "Leave blank to keep saved digits" : "Enter six digits"} />
+              <div><button className="secondary-button" type="submit" disabled={busy || statementNameInput.trim().length < 2 || (cardLastSixInput.length > 0 && cardLastSixInput.length !== 6)}>{busy ? "Saving…" : "Save card details"}</button><button className="text-button" type="button" onClick={() => { setEditingCardId(""); setCardLastSixInput(""); setStatementNameInput(""); }}>Cancel</button></div>
+            </form> : <div className="card-password-editor-actions"><span>{card.statement_name || card.name} · {card.last_six_saved ? "Password digits saved securely" : "No password digits saved"}</span><button className="text-button" type="button" onClick={() => { setEditingCardId(card.id); setCardLastSixInput(""); setStatementNameInput(card.statement_name || card.name); }}>{card.last_six_saved ? "Edit details" : "Add details"}</button>{card.last_six_saved ? <button className="text-button is-danger" type="button" onClick={() => void handleRemoveCardDigits(card)}>Remove digits</button> : null}</div>}
+          </div>
+        </article>)}</div> : <div className="empty-state"><span className="empty-state-icon">▤</span><h3>No cards yet</h3><p>Import a statement and FinBuddy will add the detected card.</p><Link to="/credit-cards/import" className="secondary-button">Import a statement</Link></div>}
+      </section>}
     </> : <>
-      <div className="card-detail-toolbar"><div className="card-toolbar-actions"><Link to="/credit-cards" className="back-link">← All cards</Link>{selectedCard ? <button className="danger-button" type="button" onClick={() => void handleDeleteCard()} disabled={busy}>Remove card</button> : null}</div><form className="inline-upload-form" onSubmit={(event) => void handleSelectedImport(event)}><label className="compact-file-picker">{file?.name ?? "Choose statement"}<input type="file" accept=".pdf,.xlsx,.xls" onChange={(event) => setFile(event.target.files?.[0] ?? null)} required /></label><button className="secondary-button" disabled={busy || !file}>{busy ? "Importing…" : "Import to this card"}</button></form></div>
-      <AnalysisView analysis={analysis} cards={cards} selectedCardId={cardId} onCategoryChange={changeCategory} />
+      <div className="card-detail-toolbar"><div className="card-toolbar-actions"><Link to="/credit-cards" className="back-link">← All cards</Link><Link to={`/credit-cards/import?cardId=${cardId}`} className="secondary-button">Import statement</Link>{selectedCard ? <button className="danger-button" type="button" onClick={() => void handleDeleteCard()} disabled={busy}>Remove card</button> : null}</div></div>
+      <AnalysisView analysis={analysis} cards={cards} selectedCardId={cardId} statements={statements} monthlyTrend={monthlyTrend} onCategoryChange={changeCategory} />
     </>}
   </AppShell>;
 }
@@ -378,24 +435,39 @@ const PASSWORD_FORMATS: { id: PasswordFormat; label: string }[] = [
   { id: "rbl", label: "RBL Bank" },
 ];
 
-function GmailPasswordHelper({ item, disabled, hasSavedDetails, onUse }: { item: GmailImport; disabled: boolean; hasSavedDetails: boolean; onUse: (format: GmailPasswordFormat) => void }) {
+function GmailPasswordHelper({ item, cards, disabled, hasSavedDetails, onUse }: { item: GmailImport; cards: CreditCard[]; disabled: boolean; hasSavedDetails: boolean; onUse: (format: GmailPasswordFormat, cardId?: string) => void }) {
   const sourceText = `${item.sender_email} ${item.subject} ${item.filename}`.toLowerCase();
   const suggestedFormat = PASSWORD_FORMATS.find(({ id }) => sourceText.includes(id))?.id
     ?? (sourceText.includes("idfc first") ? "idfc" : undefined);
   const [format, setFormat] = useState<PasswordFormat | "">(suggestedFormat ?? "");
+  const [selectedCardId, setSelectedCardId] = useState("");
   const [helperOpen, setHelperOpen] = useState(Boolean(suggestedFormat));
+  const cardsWithDigits = cards.filter((card) => card.last_six_saved);
+  const canUnlock = hasSavedDetails && Boolean(format) && (format !== "hsbc" || cardsWithDigits.some((card) => card.id === selectedCardId));
   return <details className="gmail-password-helper" open={helperOpen} onToggle={(event) => setHelperOpen(event.currentTarget.open)}>
     <summary>Generate using a bank format</summary>
-    <p>Uses saved DOB and card digits; name-based formats use the first four letters of your FinBuddy profile name. Use the manual field if that differs from the cardholder name.</p>
+    <p>Uses your saved DOB. HSBC also uses the last six digits saved for the selected card; name-based formats use the first four letters of your FinBuddy profile name.</p>
     <div className="gmail-password-helper-fields">
       <label>Bank format<select value={format} onChange={(event) => setFormat(event.target.value as PasswordFormat | "")} disabled={disabled}><option value="">Choose a bank format</option>{PASSWORD_FORMATS.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}</select></label>
-      {!hasSavedDetails ? <small>Save your DOB and primary card digits above to use this helper.</small> : null}
-      <button className="text-button" type="button" onClick={() => format && onUse(format)} disabled={disabled || !hasSavedDetails || !format}>Unlock with saved details</button>
+      {format === "hsbc" ? <label>Card for HSBC password<select value={selectedCardId} onChange={(event) => setSelectedCardId(event.target.value)} disabled={disabled}><option value="">Choose a card</option>{cardsWithDigits.map((card) => <option key={card.id} value={card.id}>{card.name}{card.last_four ? ` · ending ${card.last_four}` : ""}</option>)}</select></label> : null}
+      {!hasSavedDetails ? <small>Save your DOB above to use this helper.</small> : null}
+      {format === "hsbc" && !cardsWithDigits.length ? <small>Add the last six digits on the My Cards page first.</small> : null}
+      <button className="text-button" type="button" onClick={() => format && onUse(format, format === "hsbc" ? selectedCardId : undefined)} disabled={disabled || !canUnlock}>Unlock with saved details</button>
     </div>
   </details>;
 }
 
-function AnalysisView({ analysis, cards, selectedCardId, onCategoryChange }: { analysis: CardAnalysis | null; cards: CreditCard[]; selectedCardId?: string; onCategoryChange: (id: string | undefined, cardId: string, category: string) => Promise<void> }) {
+function AnalysisView({ analysis, cards, selectedCardId, statements = [], selectedMonth, availableMonths = [], monthlyTrend = [], onMonthChange, onCategoryChange }: {
+  analysis: CardAnalysis | null;
+  cards: CreditCard[];
+  selectedCardId?: string;
+  statements?: CreditCardStatement[];
+  selectedMonth?: string;
+  availableMonths?: string[];
+  monthlyTrend?: Array<{ month: string; total: number }>;
+  onMonthChange?: (month: string) => void;
+  onCategoryChange: (id: string | undefined, cardId: string, category: string) => Promise<void>;
+}) {
   const [cardFilter, setCardFilter] = useState("all");
   const [amountSort, setAmountSort] = useState<"recent" | "low-to-high" | "high-to-low">("recent");
   const transactions = analysis?.recent_transactions ?? [];
@@ -403,7 +475,16 @@ function AnalysisView({ analysis, cards, selectedCardId, onCategoryChange }: { a
   const visibleTransactions = amountSort === "recent"
     ? filteredTransactions
     : [...filteredTransactions].sort((left, right) => amountSort === "low-to-high" ? left.amount - right.amount : right.amount - left.amount);
+  const orderedStatements = [...statements].sort((left, right) => {
+    const leftDate = left.statement_period_end ?? left.statement_period_start ?? left.created_at;
+    const rightDate = right.statement_period_end ?? right.statement_period_start ?? right.created_at;
+    return rightDate.localeCompare(leftDate);
+  });
   return <>
+    {!selectedCardId ? <section className="analysis-month-control">
+      <div><span className="eyebrow">Monthly snapshot</span><h2>Card spend</h2><p>Choose a month to update purchases, refunds, fees, and transaction counts.</p></div>
+      <label>Display month<input type="month" list="credit-card-month-options" value={selectedMonth ?? ""} onChange={(event) => onMonthChange?.(event.target.value)} /><datalist id="credit-card-month-options">{availableMonths.map((month) => <option key={month} value={month} />)}</datalist></label>
+    </section> : null}
     <section className="summary-grid analysis-metrics">
       <article className="summary-card summary-card-primary"><span>Purchases</span><strong>{formatCurrency(analysis?.total_spend ?? 0)}</strong></article>
       <article className="summary-card"><span>Refunds</span><strong>{formatCurrency(analysis?.refunds ?? 0)}</strong></article>
@@ -411,20 +492,35 @@ function AnalysisView({ analysis, cards, selectedCardId, onCategoryChange }: { a
       <article className="summary-card"><span>Transactions</span><strong>{analysis?.transaction_count ?? 0}</strong></article>
     </section>
     <section className="analysis-grid">
-      <div className="panel analysis-chart-panel"><div className="section-heading"><div><span className="eyebrow">Spending pattern</span><h2>Monthly spend</h2></div></div>{analysis?.monthly_trend.length ? <div className="chart-wrap"><ResponsiveContainer width="100%" height="100%"><BarChart data={analysis.monthly_trend} margin={{ top: 12, right: 12, left: 4, bottom: 0 }}><CartesianGrid vertical={false} stroke="#edf0f4" /><XAxis dataKey="month" axisLine={false} tickLine={false} tick={{ fill: "#718096", fontSize: 12 }} /><YAxis axisLine={false} tickLine={false} tick={{ fill: "#718096", fontSize: 12 }} tickFormatter={(value: number) => new Intl.NumberFormat("en-IN", { notation: "compact" }).format(value)} /><Tooltip formatter={(value: number) => formatCurrency(value)} /><Bar dataKey="total" fill="#168b79" radius={[6, 6, 0, 0]} maxBarSize={46} /></BarChart></ResponsiveContainer></div> : <p className="chart-empty">Monthly spending will appear after a statement is imported.</p>}</div>
+      <div className="panel analysis-chart-panel"><div className="section-heading"><div><span className="eyebrow">Spending pattern</span><h2>Monthly spend</h2></div></div>{monthlyTrend.length ? <div className="chart-wrap"><ResponsiveContainer width="100%" height="100%"><BarChart data={monthlyTrend} margin={{ top: 12, right: 12, left: 4, bottom: 0 }}><CartesianGrid vertical={false} stroke="#edf0f4" /><XAxis dataKey="month" axisLine={false} tickLine={false} tick={{ fill: "#718096", fontSize: 12 }} /><YAxis axisLine={false} tickLine={false} tick={{ fill: "#718096", fontSize: 12 }} tickFormatter={(value: number) => new Intl.NumberFormat("en-IN", { notation: "compact" }).format(value)} /><Tooltip formatter={(value: number) => formatCurrency(value)} /><Bar dataKey="total" fill="#168b79" radius={[6, 6, 0, 0]} maxBarSize={46} /></BarChart></ResponsiveContainer></div> : <p className="chart-empty">Monthly spending will appear after a statement is imported.</p>}</div>
       <div className="panel"><div className="section-heading"><div><span className="eyebrow">Where it goes</span><h2>Categories</h2></div></div>{analysis?.category_totals.length ? <div className="breakdown-list">{analysis.category_totals.map((item) => <div className="breakdown-row" key={item.category}><div><span>{item.category}</span><strong>{formatCurrency(item.total)}</strong></div><div className="breakdown-track"><span style={{ width: `${Math.min(100, analysis.total_spend ? item.total / analysis.total_spend * 100 : 0)}%` }} /></div></div>)}</div> : <p className="chart-empty">Category totals will appear here.</p>}</div>
     </section>
     {!selectedCardId ? <section className="panel card-comparison"><div className="section-heading"><div><span className="eyebrow">Across your wallet</span><h2>Cards</h2></div></div><div className="comparison-list">{cards.map((card) => { const spend = analysis?.card_totals.find((item) => item.card_id === card.id)?.total_spend ?? 0; return <Link key={card.id} to={`/credit-cards/${card.id}`}><span className="comparison-dot" /><span className="comparison-name"><strong>{card.name}</strong><small>{card.issuer}{card.last_four ? ` · •••• ${card.last_four}` : ""}</small></span><strong>{formatCurrency(spend)}</strong><span aria-hidden="true">→</span></Link>; })}{!cards.length ? <p>No cards have been added yet.</p> : null}</div></section> : null}
-    <section className="panel transaction-panel">
+    {selectedCardId ? <section className="billing-cycle-list">
+      <div className="section-heading"><div><span className="eyebrow">Statement activity</span><h2>Billing cycles</h2><p>Transactions are grouped by the statement period they came from.</p></div></div>
+      {orderedStatements.length ? orderedStatements.map((statement) => <article className="panel billing-cycle-card" key={statement.id}>
+        <div className="billing-cycle-heading"><div><span className="eyebrow">Billing cycle</span><h3>{statement.statement_period_start && statement.statement_period_end ? `${formatDate(statement.statement_period_start)} – ${formatDate(statement.statement_period_end)}` : formatDate(statement.created_at)}</h3></div><div><strong>{formatCurrency(statement.total_spend)}</strong><span>{statement.transactions.length} transactions</span></div></div>
+        {statement.transactions.length ? <TransactionTable transactions={statement.transactions.map((transaction, index) => ({ ...transaction, transaction_id: transaction.transaction_id ?? `legacy_${statement.id}_${index}`, card_id: statement.card_id }))} cards={cards} showCard={false} onCategoryChange={onCategoryChange} /> : <p className="chart-empty">No transactions were found in this statement.</p>}
+      </article>) : <div className="panel empty-state compact-empty"><h3>No statement cycles yet</h3><p>Import a statement to see transactions grouped by billing cycle.</p><Link to={`/credit-cards/import?cardId=${selectedCardId}`} className="secondary-button">Import a statement</Link></div>}
+    </section> : <section className="panel transaction-panel">
       <div className="section-heading">
-        <div><span className="eyebrow">Statement activity</span><h2>Transactions</h2></div>
+        <div><span className="eyebrow">Selected month</span><h2>Transactions</h2></div>
         <div className="transaction-toolbar">
           {!selectedCardId ? <label className="transaction-control"><span>Filter by card</span><select value={cardFilter} onChange={(event) => setCardFilter(event.target.value)} aria-label="Filter transactions by card"><option value="all">All cards</option>{cards.map((card) => <option key={card.id} value={card.id}>{card.name}{card.last_four ? ` · •••• ${card.last_four}` : ""}</option>)}</select></label> : null}
           <label className="transaction-control"><span>Sort by amount</span><select value={amountSort} onChange={(event) => setAmountSort(event.target.value as typeof amountSort)} aria-label="Sort transactions by amount"><option value="recent">Recent order</option><option value="low-to-high">Lowest first</option><option value="high-to-low">Highest first</option></select></label>
           <span className="result-count">{visibleTransactions.length === transactions.length ? `${transactions.length} recent` : `${visibleTransactions.length} of ${transactions.length} recent`}</span>
         </div>
       </div>
-      {visibleTransactions.length ? <div className="expense-table-wrap"><table className="expense-table transaction-table"><thead><tr><th>Transaction</th><th>Card</th><th>Date</th><th>Category</th><th>Amount</th></tr></thead><tbody>{visibleTransactions.map((transaction, index) => { const card = cards.find((item) => item.id === transaction.card_id); return <tr key={transaction.transaction_id ?? `${transaction.transaction_date}-${index}`}><td><strong>{transaction.merchant || transaction.description}</strong><small>{transaction.description}</small></td><td>{card?.name ?? "Card"}</td><td>{formatDate(transaction.transaction_date)}</td><td><select value={transaction.category} onChange={(event) => void onCategoryChange(transaction.transaction_id ?? undefined, transaction.card_id, event.target.value)} aria-label={`Category for ${transaction.merchant || transaction.description}`}>{CATEGORIES.map((category) => <option key={category} value={category}>{category}</option>)}</select></td><td className="amount-cell">{formatCurrency(transaction.amount)}</td></tr>; })}</tbody></table></div> : transactions.length ? <div className="empty-state compact-empty"><h3>No transactions match this card</h3><p>Choose another card to see its activity.</p><button className="secondary-button" type="button" onClick={() => setCardFilter("all")}>Show all cards</button></div> : <div className="empty-state compact-empty"><h3>No transactions for this period</h3><p>Import a statement to see card activity here.</p></div>}
-    </section>
+      {visibleTransactions.length ? <TransactionTable transactions={visibleTransactions} cards={cards} showCard onCategoryChange={onCategoryChange} /> : <div className="empty-state compact-empty"><h3>No transactions for this month</h3><p>Choose another month or import a statement to see card activity.</p></div>}
+    </section>}
   </>;
+}
+
+function TransactionTable({ transactions, cards, showCard, onCategoryChange }: {
+  transactions: CardAnalysis["recent_transactions"];
+  cards: CreditCard[];
+  showCard: boolean;
+  onCategoryChange: (id: string | undefined, cardId: string, category: string) => Promise<void>;
+}) {
+  return <div className="expense-table-wrap"><table className="expense-table transaction-table"><thead><tr><th>Transaction</th>{showCard ? <th>Card</th> : null}<th>Date</th><th>Category</th><th>Amount</th></tr></thead><tbody>{transactions.map((transaction, index) => { const card = cards.find((item) => item.id === transaction.card_id); return <tr key={transaction.transaction_id ?? `${transaction.transaction_date}-${index}`}><td><strong>{transaction.merchant || transaction.description}</strong><small>{transaction.description}</small></td>{showCard ? <td>{card?.name ?? "Card"}</td> : null}<td>{formatDate(transaction.transaction_date)}</td><td><select value={transaction.category} onChange={(event) => void onCategoryChange(transaction.transaction_id ?? undefined, transaction.card_id, event.target.value)} aria-label={`Category for ${transaction.merchant || transaction.description}`}>{CATEGORIES.map((category) => <option key={category} value={category}>{category}</option>)}</select></td><td className="amount-cell">{formatCurrency(transaction.amount)}</td></tr>; })}</tbody></table></div>;
 }
