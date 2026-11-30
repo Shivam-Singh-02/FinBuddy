@@ -20,8 +20,16 @@ from app.services.gmail_oauth import (
     fetch_google_account,
     revoke_google_token,
 )
-from app.schemas.gmail import GmailDiscoveryRequest, GmailPasswordDetailsUpdate, GmailSenderRequest, GmailStatementImportRequest
+from app.schemas.gmail import (
+    GmailDiscoveryRequest,
+    GmailPasswordDetailsUpdate,
+    GmailSearchFiltersUpdate,
+    GmailSenderRequest,
+    GmailStatementImportRequest,
+)
 from app.services.gmail_statement_sync import (
+    DEFAULT_SEARCH_SENDERS,
+    DEFAULT_SUBJECT_TERMS,
     GmailSyncError,
     approve_sender,
     delete_gmail_derived_data,
@@ -31,6 +39,7 @@ from app.services.gmail_statement_sync import (
     process_queued_imports,
     queue_import,
     remove_sender,
+    save_search_filters,
 )
 from app.services.user_pii import UserPIIError, build_statement_password, encrypt_statement_password_details
 
@@ -83,7 +92,17 @@ async def gmail_status(response: Response, user=Depends(get_current_user)):
     response.headers["Cache-Control"] = "no-store"
     connection = await get_database().gmail_connections.find_one({"user_id": user["_id"]})
     if connection is None:
-        return {"connected": False, "email": None, "connected_at": None, "status": "disconnected", "sync_enabled": False, "approved_senders": [], "last_sync_at": None}
+        return {
+            "connected": False,
+            "email": None,
+            "connected_at": None,
+            "status": "disconnected",
+            "sync_enabled": False,
+            "approved_senders": [],
+            "search_senders": DEFAULT_SEARCH_SENDERS,
+            "subject_terms": DEFAULT_SUBJECT_TERMS,
+            "last_sync_at": None,
+        }
     return {
         "connected": True,
         "email": connection["email"],
@@ -91,8 +110,22 @@ async def gmail_status(response: Response, user=Depends(get_current_user)):
         "status": connection.get("status", "connected"),
         "sync_enabled": connection.get("sync_enabled", False),
         "approved_senders": connection.get("approved_senders", []),
+        "search_senders": connection.get("search_senders", DEFAULT_SEARCH_SENDERS),
+        "subject_terms": connection.get("subject_terms", DEFAULT_SUBJECT_TERMS),
         "last_sync_at": connection.get("last_sync_at"),
     }
+
+
+@router.put("/filters")
+async def gmail_update_search_filters(payload: GmailSearchFiltersUpdate, user=Depends(get_current_user)):
+    try:
+        return await save_search_filters(
+            user["_id"],
+            [str(value) for value in payload.sender_addresses],
+            payload.subject_terms,
+        )
+    except GmailSyncError as error:
+        raise _sync_http_error(error) from error
 
 
 @router.post("/discover")
@@ -259,6 +292,8 @@ async def gmail_oauth_callback(
             "granted_scope": tokens.get("scope", ""),
             "status": "connected",
             "approved_senders": previous.get("approved_senders", []) if previous and previous.get("google_subject") == account["sub"] else [],
+            "search_senders": previous.get("search_senders", DEFAULT_SEARCH_SENDERS) if previous and previous.get("google_subject") == account["sub"] else DEFAULT_SEARCH_SENDERS,
+            "subject_terms": previous.get("subject_terms", DEFAULT_SUBJECT_TERMS) if previous and previous.get("google_subject") == account["sub"] else DEFAULT_SUBJECT_TERMS,
             "sync_enabled": bool(previous and previous.get("google_subject") == account["sub"] and previous.get("approved_senders")),
             "connected_at": connected_at,
             "updated_at": now,

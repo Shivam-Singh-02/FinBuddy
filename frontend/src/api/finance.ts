@@ -25,11 +25,13 @@ export function updateCreditCard(token: string, cardId: string, payload: Partial
 export function deleteCreditCard(token: string, cardId: string) { return apiRequest<void>(`/credit-cards/${cardId}`, {method:"DELETE",token}); }
 export function updateCardTransactionCategory(token: string, cardId: string, transactionId: string, category: string) { return apiRequest(`/credit-cards/${cardId}/transactions/${transactionId}`, {method:"PATCH",body:JSON.stringify({category}),token}); }
 
-export type GmailConnectionStatus = { connected: boolean; email: string | null; connected_at: string | null; status?: string; sync_enabled?: boolean; approved_senders?: string[]; last_sync_at?: string | null };
+export type GmailConnectionStatus = { connected: boolean; email: string | null; connected_at: string | null; status?: string; sync_enabled?: boolean; approved_senders?: string[]; search_senders?: string[]; subject_terms?: string[]; last_sync_at?: string | null };
+export type GmailSearchFilters = { search_senders: string[]; subject_terms: string[] };
 export type GmailImport = { id: string; sender_email: string; sender_verified: boolean; subject: string; filename: string; mime_type: string; received_at: string; status: string; error_message?: string | null; card_detection_reason?: string | null; card_id?: string | null; statement_id?: string | null };
 export type GmailPasswordFormat = "idfc" | "hdfc" | "axis" | "icici" | "hsbc" | "rbl";
 export type GmailPasswordDetailsStatus = { date_of_birth_saved: boolean; primary_card_last_six_saved: boolean };
 export function fetchGmailConnection(token: string) { return apiRequest<GmailConnectionStatus>("/integrations/gmail", {token}); }
+export function saveGmailSearchFilters(token: string, sender_addresses: string[], subject_terms: string[]) { return apiRequest<GmailSearchFilters>("/integrations/gmail/filters", {method:"PUT",body:JSON.stringify({sender_addresses,subject_terms}),token}); }
 export function beginGmailConnection(token: string) { return apiRequest<{authorization_url:string}>("/integrations/gmail/connect", {method:"POST",token}); }
 export function disconnectGmail(token: string) { return apiRequest<{disconnected:boolean;google_access_revoked:boolean}>("/integrations/gmail", {method:"DELETE",token}); }
 export function discoverGmailStatements(token: string, days_back = 180) { return apiRequest<{discovered:number;queued:number}>("/integrations/gmail/discover", {method:"POST",body:JSON.stringify({days_back}),token}); }

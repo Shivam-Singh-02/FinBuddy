@@ -3,13 +3,31 @@ import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
 import { ApiError } from "../api/client";
-import { approveGmailSender, beginGmailConnection, createCreditCard, deleteCreditCard, deleteGmailDerivedData, deleteGmailPasswordDetails, discoverGmailStatements, disconnectGmail, fetchCardAnalysis, fetchCreditCards, fetchGmailConnection, fetchGmailImports, fetchGmailPasswordDetails, ignoreGmailImport, importAndDetectCardStatement, importCardStatement, queueGmailImport, removeGmailSender, saveGmailPasswordDetails, updateCardTransactionCategory, updateCreditCard, type GmailImport, type GmailPasswordDetailsStatus, type GmailPasswordFormat } from "../api/finance";
+import { approveGmailSender, beginGmailConnection, createCreditCard, deleteCreditCard, deleteGmailDerivedData, deleteGmailPasswordDetails, discoverGmailStatements, disconnectGmail, fetchCardAnalysis, fetchCreditCards, fetchGmailConnection, fetchGmailImports, fetchGmailPasswordDetails, ignoreGmailImport, importAndDetectCardStatement, importCardStatement, queueGmailImport, removeGmailSender, saveGmailPasswordDetails, saveGmailSearchFilters, updateCardTransactionCategory, updateCreditCard, type GmailConnectionStatus, type GmailImport, type GmailPasswordDetailsStatus, type GmailPasswordFormat } from "../api/finance";
 import type { CardAnalysis, CreditCard } from "../api/types";
 import { useAuth } from "../contexts/AuthContext";
 import { AppShell } from "../layouts/AppShell";
 import { formatCurrency, formatDate } from "../utils/format";
 
 const CATEGORIES = ["Food & Dining", "Groceries", "Shopping", "Transport", "Travel", "Bills & Utilities", "Rent & Housing", "Healthcare", "Entertainment", "Education", "Fees & Charges", "Transfers", "Investments", "Income", "Other"];
+const DEFAULT_GMAIL_SEARCH_SENDERS = [
+  "creditcardstatement@mail.hsbc.bank.in",
+  "statement@idfcfirst.bank.in",
+  "emailstatements.cards@hdfcbank.bank.in",
+  "cc.statements@axis.bank.in",
+  "credit_cards@icici.bank.in",
+  "statements@rbl.bank.in",
+];
+const DEFAULT_GMAIL_SUBJECT_TERMS = [
+  "Your HSBC Credit Card statement",
+  "Your FIRST Millennia Credit Card Statement",
+  "Your HDFC Bank - UPI RuPay Credit Card Statement",
+  "Your HDFC Bank - Regalia Gold Credit Card Statement",
+  "Your HDFC Bank - Swiggy HDFC Bank Credit Card Statement",
+  "Flipkart Axis Bank Credit Card Statement",
+  "ICICI Bank Credit Card Statement for the period",
+  "RBL Bank Platinum Choice Credit Card E-statement dated",
+];
 type ImportNotice = { card: CreditCard; needsReview: boolean; reason?: string | null };
 
 export function CreditCardsPage() {
@@ -31,10 +49,12 @@ export function CreditCardsPage() {
   const [reviewIssuer, setReviewIssuer] = useState("");
   const [reviewName, setReviewName] = useState("");
   const [reviewLastFour, setReviewLastFour] = useState("");
-  const [gmailConnection, setGmailConnection] = useState<{connected:boolean;email:string|null;connected_at:string|null;status?:string;sync_enabled?:boolean;approved_senders?:string[];last_sync_at?:string|null} | null>(null);
+  const [gmailConnection, setGmailConnection] = useState<GmailConnectionStatus | null>(null);
   const [gmailImports, setGmailImports] = useState<GmailImport[]>([]);
   const [gmailPasswords, setGmailPasswords] = useState<Record<string, string>>({});
   const [senderInput, setSenderInput] = useState("");
+  const [searchSendersInput, setSearchSendersInput] = useState(DEFAULT_GMAIL_SEARCH_SENDERS.join("\n"));
+  const [subjectTermsInput, setSubjectTermsInput] = useState(DEFAULT_GMAIL_SUBJECT_TERMS.join("\n"));
   const [gmailBusy, setGmailBusy] = useState(false);
   const [gmailError, setGmailError] = useState("");
   const [gmailNotice, setGmailNotice] = useState("");
@@ -54,6 +74,12 @@ export function CreditCardsPage() {
       .then(setPasswordDetails)
       .catch((value) => setPasswordDetailsError(value instanceof ApiError ? value.message : "Unable to check saved statement password details."));
   }, [token]);
+
+  useEffect(() => {
+    if (!gmailConnection) return;
+    setSearchSendersInput((gmailConnection.search_senders ?? DEFAULT_GMAIL_SEARCH_SENDERS).join("\n"));
+    setSubjectTermsInput((gmailConnection.subject_terms ?? DEFAULT_GMAIL_SUBJECT_TERMS).join("\n"));
+  }, [gmailConnection]);
 
   const reloadGmailImports = useCallback(async () => {
     if (!token || !gmailConnection?.connected) { setGmailImports([]); return; }
@@ -122,6 +148,21 @@ export function CreditCardsPage() {
     }
     catch (value) { setGmailError(value instanceof ApiError ? value.message : "Unable to search Gmail for statements."); }
     finally { setGmailBusy(false); }
+  }
+
+  async function handleSaveGmailSearchFilters(event: FormEvent) {
+    event.preventDefault();
+    if (!token) return;
+    const senderAddresses = [...new Set(searchSendersInput.split(/[\n,]+/).map((value) => value.trim().toLowerCase()).filter(Boolean))];
+    const subjectTerms = [...new Set(subjectTermsInput.split(/\n+/).map((value) => value.trim()).filter(Boolean))];
+    setGmailBusy(true); setGmailError(""); setGmailNotice("");
+    try {
+      const filters = await saveGmailSearchFilters(token, senderAddresses, subjectTerms);
+      setGmailConnection((current) => current ? { ...current, ...filters } : current);
+      setGmailNotice("Gmail search filters saved.");
+    } catch (value) {
+      setGmailError(value instanceof ApiError ? value.message : "Unable to save Gmail search filters.");
+    } finally { setGmailBusy(false); }
   }
 
   async function handleGmailImport(action: () => Promise<unknown>) {
@@ -279,6 +320,15 @@ export function CreditCardsPage() {
           {gmailConnection.last_sync_at ? <small>Last checked: {formatDate(gmailConnection.last_sync_at)}</small> : null}
           {gmailNotice ? <p className="gmail-inline-message" role="status">{gmailNotice}</p> : null}
           {(gmailConnection.approved_senders ?? []).length ? <div className="gmail-approved-senders"><strong>Trusted statement senders</strong>{gmailConnection.approved_senders?.map((sender) => <span className="gmail-sender-chip" key={sender}>{sender}<button type="button" aria-label={`Remove ${sender} from trusted senders`} onClick={() => token && void handleGmailImport(async () => { await removeGmailSender(token, sender); setGmailConnection((current) => current ? { ...current, approved_senders: current.approved_senders?.filter((value) => value !== sender), sync_enabled: (current.approved_senders?.length ?? 1) > 1 } : current); })}>×</button></span>)}</div> : null}
+          <section className="gmail-search-filters" aria-labelledby="gmail-search-filters-title">
+            <div><h3 id="gmail-search-filters-title">Email search filters</h3><p>Limit Gmail searches to known bank senders and subject phrases. Leave either field blank to search without that filter. These filters only narrow the search; trusting a sender is still required for automatic import.</p></div>
+            <form onSubmit={(event) => void handleSaveGmailSearchFilters(event)}>
+              <label>Sender email addresses<textarea rows={3} value={searchSendersInput} onChange={(event) => setSearchSendersInput(event.target.value)} placeholder="statement@idfcfirst.bank.in&#10;statements@yourbank.com" /></label>
+              <label>Subject phrases<textarea rows={3} value={subjectTermsInput} onChange={(event) => setSubjectTermsInput(event.target.value)} placeholder="Your credit card statement&#10;Monthly card bill" /></label>
+              <small>One sender or phrase per line. Defaults cover HSBC, IDFC FIRST, HDFC, Axis, ICICI, and RBL. Subject filters omit the changing month or statement date.</small>
+              <button className="secondary-button" type="submit" disabled={gmailBusy}>{gmailBusy ? "Saving…" : "Save search filters"}</button>
+            </form>
+          </section>
           <section className="gmail-password-details" aria-labelledby="gmail-password-details-title">
             <div><h3 id="gmail-password-details-title">Statement password details</h3><p>Save your date of birth and primary card’s last six digits to generate supported bank passwords. They are encrypted before storage and used only when unlocking a statement.</p></div>
             {passwordDetails?.date_of_birth_saved ? <p className="gmail-password-details-status">Saved encrypted details are ready for statement imports.</p> : null}

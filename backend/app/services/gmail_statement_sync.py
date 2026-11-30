@@ -33,6 +33,26 @@ from app.services.gmail_oauth import (
 MAX_DISCOVERY_MESSAGES = 100
 MAX_APPROVED_SENDERS = 20
 MAX_IMPORT_ATTEMPTS = 4
+MAX_SEARCH_SENDERS = 20
+MAX_SUBJECT_TERMS = 20
+DEFAULT_SEARCH_SENDERS = [
+    "creditcardstatement@mail.hsbc.bank.in",
+    "statement@idfcfirst.bank.in",
+    "emailstatements.cards@hdfcbank.bank.in",
+    "cc.statements@axis.bank.in",
+    "credit_cards@icici.bank.in",
+    "statements@rbl.bank.in",
+]
+DEFAULT_SUBJECT_TERMS = [
+    "Your HSBC Credit Card statement",
+    "Your FIRST Millennia Credit Card Statement",
+    "Your HDFC Bank - UPI RuPay Credit Card Statement",
+    "Your HDFC Bank - Regalia Gold Credit Card Statement",
+    "Your HDFC Bank - Swiggy HDFC Bank Credit Card Statement",
+    "Flipkart Axis Bank Credit Card Statement",
+    "ICICI Bank Credit Card Statement for the period",
+    "RBL Bank Platinum Choice Credit Card E-statement dated",
+]
 STATEMENT_HINTS = re.compile(r"statement|e.?statement|credit.?card|card.?bill|bill", re.I)
 SUPPORTED_EXTENSIONS = {".pdf", ".xls", ".xlsx"}
 SUPPORTED_MIME_TYPES = {
@@ -62,6 +82,8 @@ async def discover_statements(user_id: ObjectId, days_back: int = 180) -> dict:
             access_token,
             days_back=days_back,
             approved_senders=approved_senders,
+            search_senders={sender.lower() for sender in connection.get("search_senders", DEFAULT_SEARCH_SENDERS)},
+            subject_terms=connection.get("subject_terms", DEFAULT_SUBJECT_TERMS),
         )
         await db.gmail_connections.update_one(
             {"_id": connection["_id"], "user_id": user_id},
@@ -104,6 +126,34 @@ async def approve_sender(user_id: ObjectId, sender_email: str) -> dict:
         if await _queue_import(user_id, item["_id"]):
             queued += 1
     return {"sender_email": sender, "queued": queued}
+
+
+async def save_search_filters(
+    user_id: ObjectId,
+    sender_addresses: list[str],
+    subject_terms: list[str],
+) -> dict:
+    if len(sender_addresses) > MAX_SEARCH_SENDERS:
+        raise GmailSyncError("You can add up to 20 Gmail sender filters.", "search_filter_limit")
+    if len(subject_terms) > MAX_SUBJECT_TERMS:
+        raise GmailSyncError("You can add up to 20 Gmail subject filters.", "search_filter_limit")
+    db = get_database()
+    connection = await db.gmail_connections.find_one({"user_id": user_id})
+    if connection is None:
+        raise GmailSyncError("Connect Gmail before changing search filters.", "gmail_not_connected")
+    senders = list(dict.fromkeys(value.strip().lower() for value in sender_addresses))
+    terms = list(dict.fromkeys(" ".join(value.split()).strip() for value in subject_terms))
+    await db.gmail_connections.update_one(
+        {"_id": connection["_id"], "user_id": user_id},
+        {
+            "$set": {
+                "search_senders": senders,
+                "subject_terms": terms,
+                "updated_at": datetime.now(timezone.utc),
+            }
+        },
+    )
+    return {"search_senders": senders, "subject_terms": terms}
 
 
 async def remove_sender(user_id: ObjectId, sender_email: str) -> None:
@@ -302,14 +352,23 @@ async def _discover_with_token(
     *,
     days_back: int,
     approved_senders: set[str],
+    search_senders: set[str] | None = None,
+    subject_terms: list[str] | None = None,
     trusted_senders_only: bool = False,
 ) -> dict:
     if trusted_senders_only and not approved_senders:
         return {"discovered": 0, "queued": 0}
     query = f"newer_than:{days_back}d has:attachment"
+    configured_senders = search_senders if search_senders is not None else set()
+    configured_terms = subject_terms if subject_terms is not None else DEFAULT_SUBJECT_TERMS
+    sender_terms = sorted(configured_senders)
     if trusted_senders_only:
-        from_filter = " ".join(f"from:{sender}" for sender in sorted(approved_senders))
-        query += f" {{{from_filter}}}"
+        sender_terms = sorted(approved_senders)
+    if sender_terms:
+        query += " {" + " ".join(f"from:{sender}" for sender in sender_terms) + "}"
+    if configured_terms:
+        safe_terms = [" ".join(term.replace('"', "").replace("\\", "").split()) for term in configured_terms]
+        query += " {" + " ".join(f'subject:"{term}"' for term in safe_terms if term) + "}"
     messages = await list_messages(access_token, query, MAX_DISCOVERY_MESSAGES)
     semaphore = asyncio.Semaphore(8)
 
