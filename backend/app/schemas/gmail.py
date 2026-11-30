@@ -39,13 +39,13 @@ class GmailSearchFiltersUpdate(BaseModel):
 class GmailStatementImportRequest(BaseModel):
     password: SecretStr | None = Field(default=None, max_length=256)
     password_format: Literal["idfc", "hdfc", "axis", "icici", "hsbc", "rbl"] | None = None
+    card_id: str | None = None
 
 
 class GmailPasswordDetailsUpdate(BaseModel):
     model_config = ConfigDict(hide_input_in_errors=True)
 
     date_of_birth: date
-    primary_card_last_six: str = Field(pattern=r"^\d{6}$")
 
     @field_validator("date_of_birth")
     @classmethod

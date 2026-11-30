@@ -24,6 +24,7 @@ export default function App() {
       />
       <Route path="/credit-cards" element={<ProtectedRoute><CreditCardsPage /></ProtectedRoute>} />
       <Route path="/credit-cards/analysis" element={<ProtectedRoute><CreditCardsPage /></ProtectedRoute>} />
+      <Route path="/credit-cards/import" element={<ProtectedRoute><CreditCardsPage /></ProtectedRoute>} />
       <Route path="/credit-cards/:cardId" element={<ProtectedRoute><CreditCardsPage /></ProtectedRoute>} />
       <Route path="/accounts" element={<ProtectedRoute><AccountsPage /></ProtectedRoute>} />
       <Route path="/investments" element={<ProtectedRoute><InvestmentsPage /></ProtectedRoute>} />

@@ -41,7 +41,7 @@ from app.services.gmail_statement_sync import (
     remove_sender,
     save_search_filters,
 )
-from app.services.user_pii import UserPIIError, build_statement_password, encrypt_statement_password_details
+from app.services.user_pii import UserPIIError, build_statement_password, encrypt_date_of_birth
 
 
 router = APIRouter(prefix="/integrations/gmail", tags=["integrations"])
@@ -51,18 +51,17 @@ OAUTH_STATE_TTL = timedelta(minutes=10)
 @router.get("/password-details")
 async def gmail_password_details(response: Response, user=Depends(get_current_user)):
     response.headers["Cache-Control"] = "no-store"
-    saved = bool(user.get("encrypted_statement_password_details"))
-    return {"date_of_birth_saved": saved, "primary_card_last_six_saved": saved}
+    saved = bool(user.get("encrypted_statement_date_of_birth") or user.get("encrypted_statement_password_details"))
+    return {"date_of_birth_saved": saved}
 
 
 @router.put("/password-details")
 async def save_gmail_password_details(payload: GmailPasswordDetailsUpdate, user=Depends(get_current_user)):
     try:
-        encrypted_details = encrypt_statement_password_details(
+        encrypted_dob = encrypt_date_of_birth(
             get_settings(),
             user["_id"],
             payload.date_of_birth.isoformat(),
-            payload.primary_card_last_six,
         )
     except UserPIIError as error:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(error)) from error
@@ -70,19 +69,24 @@ async def save_gmail_password_details(payload: GmailPasswordDetailsUpdate, user=
         {"_id": user["_id"]},
         {
             "$set": {
-                "encrypted_statement_password_details": encrypted_details,
+                "encrypted_statement_date_of_birth": encrypted_dob,
                 "updated_at": datetime.now(timezone.utc),
-            }
+            },
+            "$unset": {"encrypted_statement_password_details": ""},
         },
     )
-    return {"saved": True, "date_of_birth_saved": True, "primary_card_last_six_saved": True}
+    await get_database().gmail_imports.update_many(
+        {"user_id": user["_id"], "status": "needs_password"},
+        {"$set": {"attempt_count": 0, "updated_at": datetime.now(timezone.utc)}},
+    )
+    return {"saved": True, "date_of_birth_saved": True}
 
 
 @router.delete("/password-details")
 async def delete_gmail_password_details(user=Depends(get_current_user)):
     await get_database().users.update_one(
         {"_id": user["_id"]},
-        {"$unset": {"encrypted_statement_password_details": ""}, "$set": {"updated_at": datetime.now(timezone.utc)}},
+        {"$unset": {"encrypted_statement_password_details": "", "encrypted_statement_date_of_birth": ""}, "$set": {"updated_at": datetime.now(timezone.utc)}},
     )
     return {"deleted": True}
 
@@ -174,7 +178,14 @@ async def gmail_import_statement(
         statement_password = payload.password.get_secret_value()
     elif payload and payload.password_format:
         try:
-            statement_password = build_statement_password(get_settings(), user, payload.password_format)
+            card = None
+            if payload.card_id:
+                if not ObjectId.is_valid(payload.card_id):
+                    raise HTTPException(404, "Credit card not found.")
+                card = await get_database().credit_cards.find_one({"_id": ObjectId(payload.card_id), "user_id": user["_id"]})
+                if card is None:
+                    raise HTTPException(404, "Credit card not found.")
+            statement_password = build_statement_password(get_settings(), user, payload.password_format, card)
         except UserPIIError as error:
             code = status.HTTP_503_SERVICE_UNAVAILABLE if error.configuration_error else status.HTTP_409_CONFLICT
             raise HTTPException(code, str(error)) from error
@@ -345,7 +356,7 @@ def _frontend_redirect(result: str, reason: str) -> RedirectResponse:
     if reason:
         query["reason"] = reason
     return RedirectResponse(
-        f"{base_url}/credit-cards?{urlencode(query)}",
+        f"{base_url}/credit-cards/import?{urlencode(query)}",
         status_code=status.HTTP_303_SEE_OTHER,
     )
 
