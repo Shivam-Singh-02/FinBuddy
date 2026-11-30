@@ -10,7 +10,24 @@ import { AppShell } from "../layouts/AppShell";
 import { formatCurrency, formatDate } from "../utils/format";
 
 const CATEGORIES = ["Food & Dining", "Groceries", "Shopping", "Transport", "Travel", "Bills & Utilities", "Rent & Housing", "Healthcare", "Entertainment", "Education", "Fees & Charges", "Transfers", "Investments", "Income", "Other"];
-const DEFAULT_GMAIL_SUBJECT_TERMS = ["statement", "credit card", "card bill", "e-statement"];
+const DEFAULT_GMAIL_SEARCH_SENDERS = [
+  "creditcardstatement@mail.hsbc.bank.in",
+  "statement@idfcfirst.bank.in",
+  "emailstatements.cards@hdfcbank.bank.in",
+  "cc.statements@axis.bank.in",
+  "credit_cards@icici.bank.in",
+  "statements@rbl.bank.in",
+];
+const DEFAULT_GMAIL_SUBJECT_TERMS = [
+  "Your HSBC Credit Card statement",
+  "Your FIRST Millennia Credit Card Statement",
+  "Your HDFC Bank - UPI RuPay Credit Card Statement",
+  "Your HDFC Bank - Regalia Gold Credit Card Statement",
+  "Your HDFC Bank - Swiggy HDFC Bank Credit Card Statement",
+  "Flipkart Axis Bank Credit Card Statement",
+  "ICICI Bank Credit Card Statement for the period",
+  "RBL Bank Platinum Choice Credit Card E-statement dated",
+];
 type ImportNotice = { card: CreditCard; needsReview: boolean; reason?: string | null };
 
 export function CreditCardsPage() {
@@ -36,7 +53,7 @@ export function CreditCardsPage() {
   const [gmailImports, setGmailImports] = useState<GmailImport[]>([]);
   const [gmailPasswords, setGmailPasswords] = useState<Record<string, string>>({});
   const [senderInput, setSenderInput] = useState("");
-  const [searchSendersInput, setSearchSendersInput] = useState("");
+  const [searchSendersInput, setSearchSendersInput] = useState(DEFAULT_GMAIL_SEARCH_SENDERS.join("\n"));
   const [subjectTermsInput, setSubjectTermsInput] = useState(DEFAULT_GMAIL_SUBJECT_TERMS.join("\n"));
   const [gmailBusy, setGmailBusy] = useState(false);
   const [gmailError, setGmailError] = useState("");
@@ -60,7 +77,7 @@ export function CreditCardsPage() {
 
   useEffect(() => {
     if (!gmailConnection) return;
-    setSearchSendersInput((gmailConnection.search_senders ?? []).join("\n"));
+    setSearchSendersInput((gmailConnection.search_senders ?? DEFAULT_GMAIL_SEARCH_SENDERS).join("\n"));
     setSubjectTermsInput((gmailConnection.subject_terms ?? DEFAULT_GMAIL_SUBJECT_TERMS).join("\n"));
   }, [gmailConnection]);
 
@@ -308,7 +325,7 @@ export function CreditCardsPage() {
             <form onSubmit={(event) => void handleSaveGmailSearchFilters(event)}>
               <label>Sender email addresses<textarea rows={3} value={searchSendersInput} onChange={(event) => setSearchSendersInput(event.target.value)} placeholder="statement@idfcfirst.bank.in&#10;statements@yourbank.com" /></label>
               <label>Subject phrases<textarea rows={3} value={subjectTermsInput} onChange={(event) => setSubjectTermsInput(event.target.value)} placeholder="Your credit card statement&#10;Monthly card bill" /></label>
-              <small>Enter one sender or phrase per line. Defaults search for “statement”, “credit card”, “card bill”, and “e-statement”.</small>
+              <small>One sender or phrase per line. Defaults cover HSBC, IDFC FIRST, HDFC, Axis, ICICI, and RBL. Subject filters omit the changing month or statement date.</small>
               <button className="secondary-button" type="submit" disabled={gmailBusy}>{gmailBusy ? "Saving…" : "Save search filters"}</button>
             </form>
           </section>

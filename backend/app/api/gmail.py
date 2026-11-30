@@ -28,6 +28,7 @@ from app.schemas.gmail import (
     GmailStatementImportRequest,
 )
 from app.services.gmail_statement_sync import (
+    DEFAULT_SEARCH_SENDERS,
     DEFAULT_SUBJECT_TERMS,
     GmailSyncError,
     approve_sender,
@@ -98,7 +99,7 @@ async def gmail_status(response: Response, user=Depends(get_current_user)):
             "status": "disconnected",
             "sync_enabled": False,
             "approved_senders": [],
-            "search_senders": [],
+            "search_senders": DEFAULT_SEARCH_SENDERS,
             "subject_terms": DEFAULT_SUBJECT_TERMS,
             "last_sync_at": None,
         }
@@ -109,7 +110,7 @@ async def gmail_status(response: Response, user=Depends(get_current_user)):
         "status": connection.get("status", "connected"),
         "sync_enabled": connection.get("sync_enabled", False),
         "approved_senders": connection.get("approved_senders", []),
-        "search_senders": connection.get("search_senders", []),
+        "search_senders": connection.get("search_senders", DEFAULT_SEARCH_SENDERS),
         "subject_terms": connection.get("subject_terms", DEFAULT_SUBJECT_TERMS),
         "last_sync_at": connection.get("last_sync_at"),
     }
@@ -291,7 +292,7 @@ async def gmail_oauth_callback(
             "granted_scope": tokens.get("scope", ""),
             "status": "connected",
             "approved_senders": previous.get("approved_senders", []) if previous and previous.get("google_subject") == account["sub"] else [],
-            "search_senders": previous.get("search_senders", []) if previous and previous.get("google_subject") == account["sub"] else [],
+            "search_senders": previous.get("search_senders", DEFAULT_SEARCH_SENDERS) if previous and previous.get("google_subject") == account["sub"] else DEFAULT_SEARCH_SENDERS,
             "subject_terms": previous.get("subject_terms", DEFAULT_SUBJECT_TERMS) if previous and previous.get("google_subject") == account["sub"] else DEFAULT_SUBJECT_TERMS,
             "sync_enabled": bool(previous and previous.get("google_subject") == account["sub"] and previous.get("approved_senders")),
             "connected_at": connected_at,

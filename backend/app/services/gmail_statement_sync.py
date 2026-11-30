@@ -35,7 +35,24 @@ MAX_APPROVED_SENDERS = 20
 MAX_IMPORT_ATTEMPTS = 4
 MAX_SEARCH_SENDERS = 20
 MAX_SUBJECT_TERMS = 20
-DEFAULT_SUBJECT_TERMS = ["statement", "credit card", "card bill", "e-statement"]
+DEFAULT_SEARCH_SENDERS = [
+    "creditcardstatement@mail.hsbc.bank.in",
+    "statement@idfcfirst.bank.in",
+    "emailstatements.cards@hdfcbank.bank.in",
+    "cc.statements@axis.bank.in",
+    "credit_cards@icici.bank.in",
+    "statements@rbl.bank.in",
+]
+DEFAULT_SUBJECT_TERMS = [
+    "Your HSBC Credit Card statement",
+    "Your FIRST Millennia Credit Card Statement",
+    "Your HDFC Bank - UPI RuPay Credit Card Statement",
+    "Your HDFC Bank - Regalia Gold Credit Card Statement",
+    "Your HDFC Bank - Swiggy HDFC Bank Credit Card Statement",
+    "Flipkart Axis Bank Credit Card Statement",
+    "ICICI Bank Credit Card Statement for the period",
+    "RBL Bank Platinum Choice Credit Card E-statement dated",
+]
 STATEMENT_HINTS = re.compile(r"statement|e.?statement|credit.?card|card.?bill|bill", re.I)
 SUPPORTED_EXTENSIONS = {".pdf", ".xls", ".xlsx"}
 SUPPORTED_MIME_TYPES = {
@@ -65,7 +82,7 @@ async def discover_statements(user_id: ObjectId, days_back: int = 180) -> dict:
             access_token,
             days_back=days_back,
             approved_senders=approved_senders,
-            search_senders={sender.lower() for sender in connection.get("search_senders", [])},
+            search_senders={sender.lower() for sender in connection.get("search_senders", DEFAULT_SEARCH_SENDERS)},
             subject_terms=connection.get("subject_terms", DEFAULT_SUBJECT_TERMS),
         )
         await db.gmail_connections.update_one(
