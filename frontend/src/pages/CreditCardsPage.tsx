@@ -43,6 +43,7 @@ export function CreditCardsPage() {
   const [availableMonths, setAvailableMonths] = useState<string[]>([]);
   const [monthlyTrend, setMonthlyTrend] = useState<Array<{ month: string; total: number }>>([]);
   const [selectedMonth, setSelectedMonth] = useState("");
+  const [transactionCategoryFilter, setTransactionCategoryFilter] = useState("all");
   const [file, setFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -128,7 +129,7 @@ export function CreditCardsPage() {
         const [year, monthNumber] = month.split("-").map(Number);
         const fromDate = `${year}-${String(monthNumber).padStart(2, "0")}-01`;
         const toDate = `${year}-${String(monthNumber).padStart(2, "0")}-${String(new Date(year, monthNumber, 0).getDate()).padStart(2, "0")}`;
-        setAnalysis(await fetchCardAnalysis(token, undefined, fromDate, toDate));
+        setAnalysis(await fetchCardAnalysis(token, undefined, fromDate, toDate, transactionCategoryFilter === "all" ? undefined : transactionCategoryFilter));
         setStatements([]);
       } else {
         setAnalysis(null);
@@ -138,7 +139,7 @@ export function CreditCardsPage() {
     } catch (value) {
       setError(value instanceof ApiError ? value.message : "Unable to load card data.");
     }
-  }, [token, cardId, overall, selectedMonth]);
+  }, [token, cardId, overall, selectedMonth, transactionCategoryFilter]);
 
   useEffect(() => { void reload(); }, [reload]);
 
@@ -402,7 +403,7 @@ export function CreditCardsPage() {
           <div className="detection-status"><span className="status-icon" aria-hidden="true">{notice.needsReview ? "!" : "✓"}</span><div><strong>{notice.needsReview ? "Review detected card details" : "Statement imported"}</strong><p>{notice.reason ?? `${notice.card.issuer} · ${notice.card.last_four ? `ending ${notice.card.last_four}` : notice.card.name}`}</p></div></div>
           {notice.needsReview ? <form className="detected-card-form" onSubmit={(event) => void saveDetectedCard(event)}><label>Issuer<input value={reviewIssuer} onChange={(event) => setReviewIssuer(event.target.value)} required /></label><label>Card name<input value={reviewName} onChange={(event) => setReviewName(event.target.value)} required /></label><label>Last four digits<input value={reviewLastFour} maxLength={4} onChange={(event) => setReviewLastFour(event.target.value.replace(/\D/g, ""))} /></label><button className="secondary-button" disabled={busy}>Save card details</button></form> : <Link to={`/credit-cards/${notice.card.id}`} className="text-link">Open card analysis →</Link>}
         </section> : null}
-      </> : overall ? <AnalysisView analysis={analysis} cards={cards} onCategoryChange={changeCategory} selectedMonth={selectedMonth} availableMonths={availableMonths} monthlyTrend={monthlyTrend} onMonthChange={setSelectedMonth} /> : <section className="page-section cards-page-section">
+      </> : overall ? <AnalysisView analysis={analysis} cards={cards} onCategoryChange={changeCategory} selectedMonth={selectedMonth} availableMonths={availableMonths} monthlyTrend={monthlyTrend} onMonthChange={setSelectedMonth} transactionCategoryFilter={transactionCategoryFilter} onTransactionCategoryFilterChange={setTransactionCategoryFilter} /> : <section className="page-section cards-page-section">
         <div className="section-heading"><div><span className="eyebrow">Your wallet</span><h2>Cards</h2></div><span className="card-count-label">{cards.length} {cards.length === 1 ? "card" : "cards"}</span></div>
         {cards.length ? <div className="card-grid">{cards.map((card) => <article className="credit-card-item" key={card.id}>
           <Link to={`/credit-cards/${card.id}`} className="credit-card-tile"><div className="credit-card-tile-top"><span className="card-chip" aria-hidden="true" /><span className="card-brand">{card.issuer}</span></div><div className="credit-card-tile-name">{card.name}</div><div className="credit-card-tile-bottom"><span>{card.last_four ? `•••• ${card.last_four}` : "Card details"}</span><span aria-hidden="true">→</span></div></Link>
@@ -457,7 +458,7 @@ function GmailPasswordHelper({ item, cards, disabled, hasSavedDetails, onUse }: 
   </details>;
 }
 
-function AnalysisView({ analysis, cards, selectedCardId, statements = [], selectedMonth, availableMonths = [], monthlyTrend = [], onMonthChange, onCategoryChange }: {
+function AnalysisView({ analysis, cards, selectedCardId, statements = [], selectedMonth, availableMonths = [], monthlyTrend = [], onMonthChange, transactionCategoryFilter = "all", onTransactionCategoryFilterChange, onCategoryChange }: {
   analysis: CardAnalysis | null;
   cards: CreditCard[];
   selectedCardId?: string;
@@ -466,15 +467,18 @@ function AnalysisView({ analysis, cards, selectedCardId, statements = [], select
   availableMonths?: string[];
   monthlyTrend?: Array<{ month: string; total: number }>;
   onMonthChange?: (month: string) => void;
+  transactionCategoryFilter?: string;
+  onTransactionCategoryFilterChange?: (category: string) => void;
   onCategoryChange: (id: string | undefined, cardId: string, category: string) => Promise<void>;
 }) {
   const [cardFilter, setCardFilter] = useState("all");
   const [amountSort, setAmountSort] = useState<"recent" | "low-to-high" | "high-to-low">("recent");
   const transactions = analysis?.recent_transactions ?? [];
   const filteredTransactions = transactions.filter((transaction) => selectedCardId || cardFilter === "all" || transaction.card_id === cardFilter);
+  const amountForSort = (transaction: CardAnalysis["recent_transactions"][number]) => transaction.category.toLowerCase() === "income" ? -Math.abs(transaction.amount) : transaction.amount;
   const visibleTransactions = amountSort === "recent"
     ? filteredTransactions
-    : [...filteredTransactions].sort((left, right) => amountSort === "low-to-high" ? left.amount - right.amount : right.amount - left.amount);
+    : [...filteredTransactions].sort((left, right) => amountSort === "low-to-high" ? amountForSort(left) - amountForSort(right) : amountForSort(right) - amountForSort(left));
   const orderedStatements = [...statements].sort((left, right) => {
     const leftDate = left.statement_period_end ?? left.statement_period_start ?? left.created_at;
     const rightDate = right.statement_period_end ?? right.statement_period_start ?? right.created_at;
@@ -486,14 +490,14 @@ function AnalysisView({ analysis, cards, selectedCardId, statements = [], select
       <label>Display month<input type="month" list="credit-card-month-options" value={selectedMonth ?? ""} onChange={(event) => onMonthChange?.(event.target.value)} /><datalist id="credit-card-month-options">{availableMonths.map((month) => <option key={month} value={month} />)}</datalist></label>
     </section> : null}
     <section className="summary-grid analysis-metrics">
-      <article className="summary-card summary-card-primary"><span>Purchases</span><strong>{formatCurrency(analysis?.total_spend ?? 0)}</strong></article>
+      <article className="summary-card summary-card-primary"><span>Net spend</span><strong>{formatCurrency(analysis?.total_spend ?? 0)}</strong></article>
       <article className="summary-card"><span>Refunds</span><strong>{formatCurrency(analysis?.refunds ?? 0)}</strong></article>
       <article className="summary-card"><span>Fees</span><strong>{formatCurrency(analysis?.fees ?? 0)}</strong></article>
       <article className="summary-card"><span>Transactions</span><strong>{analysis?.transaction_count ?? 0}</strong></article>
     </section>
     <section className="analysis-grid">
       <div className="panel analysis-chart-panel"><div className="section-heading"><div><span className="eyebrow">Spending pattern</span><h2>Monthly spend</h2></div></div>{monthlyTrend.length ? <div className="chart-wrap"><ResponsiveContainer width="100%" height="100%"><BarChart data={monthlyTrend} margin={{ top: 12, right: 12, left: 4, bottom: 0 }}><CartesianGrid vertical={false} stroke="#edf0f4" /><XAxis dataKey="month" axisLine={false} tickLine={false} tick={{ fill: "#718096", fontSize: 12 }} /><YAxis axisLine={false} tickLine={false} tick={{ fill: "#718096", fontSize: 12 }} tickFormatter={(value: number) => new Intl.NumberFormat("en-IN", { notation: "compact" }).format(value)} /><Tooltip formatter={(value: number) => formatCurrency(value)} /><Bar dataKey="total" fill="#168b79" radius={[6, 6, 0, 0]} maxBarSize={46} /></BarChart></ResponsiveContainer></div> : <p className="chart-empty">Monthly spending will appear after a statement is imported.</p>}</div>
-      <div className="panel"><div className="section-heading"><div><span className="eyebrow">Where it goes</span><h2>Categories</h2></div></div>{analysis?.category_totals.length ? <div className="breakdown-list">{analysis.category_totals.map((item) => <div className="breakdown-row" key={item.category}><div><span>{item.category}</span><strong>{formatCurrency(item.total)}</strong></div><div className="breakdown-track"><span style={{ width: `${Math.min(100, analysis.total_spend ? item.total / analysis.total_spend * 100 : 0)}%` }} /></div></div>)}</div> : <p className="chart-empty">Category totals will appear here.</p>}</div>
+      <div className="panel"><div className="section-heading"><div><span className="eyebrow">Where it goes</span><h2>Categories</h2></div></div>{analysis?.category_totals.length ? <div className="breakdown-list">{analysis.category_totals.map((item) => { const largestCategory = Math.max(...analysis.category_totals.map((category) => Math.abs(category.total)), 0); return <div className={item.total < 0 ? "breakdown-row is-credit" : "breakdown-row"} key={item.category}><div><span>{item.category}</span><strong>{formatCurrency(item.total)}</strong></div><div className="breakdown-track"><span style={{ width: `${largestCategory ? Math.abs(item.total) / largestCategory * 100 : 0}%` }} /></div></div>; })}</div> : <p className="chart-empty">Category totals will appear here.</p>}</div>
     </section>
     {!selectedCardId ? <section className="panel card-comparison"><div className="section-heading"><div><span className="eyebrow">Across your wallet</span><h2>Cards</h2></div></div><div className="comparison-list">{cards.map((card) => { const spend = analysis?.card_totals.find((item) => item.card_id === card.id)?.total_spend ?? 0; return <Link key={card.id} to={`/credit-cards/${card.id}`}><span className="comparison-dot" /><span className="comparison-name"><strong>{card.name}</strong><small>{card.issuer}{card.last_four ? ` · •••• ${card.last_four}` : ""}</small></span><strong>{formatCurrency(spend)}</strong><span aria-hidden="true">→</span></Link>; })}{!cards.length ? <p>No cards have been added yet.</p> : null}</div></section> : null}
     {selectedCardId ? <section className="billing-cycle-list">
@@ -507,8 +511,9 @@ function AnalysisView({ analysis, cards, selectedCardId, statements = [], select
         <div><span className="eyebrow">Selected month</span><h2>Transactions</h2></div>
         <div className="transaction-toolbar">
           {!selectedCardId ? <label className="transaction-control"><span>Filter by card</span><select value={cardFilter} onChange={(event) => setCardFilter(event.target.value)} aria-label="Filter transactions by card"><option value="all">All cards</option>{cards.map((card) => <option key={card.id} value={card.id}>{card.name}{card.last_four ? ` · •••• ${card.last_four}` : ""}</option>)}</select></label> : null}
+          {!selectedCardId ? <label className="transaction-control"><span>Filter by category</span><select value={transactionCategoryFilter} onChange={(event) => onTransactionCategoryFilterChange?.(event.target.value)} aria-label="Filter transactions by category"><option value="all">All categories</option>{CATEGORIES.map((category) => <option key={category} value={category}>{category}</option>)}</select></label> : null}
           <label className="transaction-control"><span>Sort by amount</span><select value={amountSort} onChange={(event) => setAmountSort(event.target.value as typeof amountSort)} aria-label="Sort transactions by amount"><option value="recent">Recent order</option><option value="low-to-high">Lowest first</option><option value="high-to-low">Highest first</option></select></label>
-          <span className="result-count">{visibleTransactions.length === transactions.length ? `${transactions.length} recent` : `${visibleTransactions.length} of ${transactions.length} recent`}</span>
+          <span className="result-count">{transactionCategoryFilter === "all" ? `${visibleTransactions.length} recent` : `${visibleTransactions.length} matching transaction${visibleTransactions.length === 1 ? "" : "s"}`}</span>
         </div>
       </div>
       {visibleTransactions.length ? <TransactionTable transactions={visibleTransactions} cards={cards} showCard onCategoryChange={onCategoryChange} /> : <div className="empty-state compact-empty"><h3>No transactions for this month</h3><p>Choose another month or import a statement to see card activity.</p></div>}
@@ -522,5 +527,5 @@ function TransactionTable({ transactions, cards, showCard, onCategoryChange }: {
   showCard: boolean;
   onCategoryChange: (id: string | undefined, cardId: string, category: string) => Promise<void>;
 }) {
-  return <div className="expense-table-wrap"><table className="expense-table transaction-table"><thead><tr><th>Transaction</th>{showCard ? <th>Card</th> : null}<th>Date</th><th>Category</th><th>Amount</th></tr></thead><tbody>{transactions.map((transaction, index) => { const card = cards.find((item) => item.id === transaction.card_id); return <tr key={transaction.transaction_id ?? `${transaction.transaction_date}-${index}`}><td><strong>{transaction.merchant || transaction.description}</strong><small>{transaction.description}</small></td>{showCard ? <td>{card?.name ?? "Card"}</td> : null}<td>{formatDate(transaction.transaction_date)}</td><td><select value={transaction.category} onChange={(event) => void onCategoryChange(transaction.transaction_id ?? undefined, transaction.card_id, event.target.value)} aria-label={`Category for ${transaction.merchant || transaction.description}`}>{CATEGORIES.map((category) => <option key={category} value={category}>{category}</option>)}</select></td><td className="amount-cell">{formatCurrency(transaction.amount)}</td></tr>; })}</tbody></table></div>;
+  return <div className="expense-table-wrap"><table className="expense-table transaction-table"><thead><tr><th>Transaction</th>{showCard ? <th>Card</th> : null}<th>Date</th><th>Category</th><th>Amount</th></tr></thead><tbody>{transactions.map((transaction, index) => { const card = cards.find((item) => item.id === transaction.card_id); const amount = transaction.category.toLowerCase() === "income" ? -Math.abs(transaction.amount) : transaction.amount; return <tr key={transaction.transaction_id ?? `${transaction.transaction_date}-${index}`}><td><strong>{transaction.merchant || transaction.description}</strong><small>{transaction.description}</small></td>{showCard ? <td>{card?.name ?? "Card"}</td> : null}<td>{formatDate(transaction.transaction_date)}</td><td><select value={transaction.category} onChange={(event) => void onCategoryChange(transaction.transaction_id ?? undefined, transaction.card_id, event.target.value)} aria-label={`Category for ${transaction.merchant || transaction.description}`}>{CATEGORIES.map((category) => <option key={category} value={category}>{category}</option>)}</select></td><td className="amount-cell">{formatCurrency(amount)}</td></tr>; })}</tbody></table></div>;
 }

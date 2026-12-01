@@ -19,11 +19,12 @@ import type {
 
 export function fetchCreditCards(token: string) { return apiRequest<CreditCard[]>("/credit-cards", { token }); }
 export function createCreditCard(token: string, payload: {issuer:string;name:string;last_four?:string;credit_limit?:number}) { return apiRequest<CreditCard>("/credit-cards", {method:"POST",body:JSON.stringify(payload),token}); }
-export function fetchCardAnalysis(token: string, cardId?: string, fromDate?: string, toDate?: string) {
+export function fetchCardAnalysis(token: string, cardId?: string, fromDate?: string, toDate?: string, category?: string) {
   const path = cardId ? `/credit-cards/${cardId}/analysis` : "/credit-cards/analysis";
   const params = new URLSearchParams();
   if (fromDate) params.set("from", fromDate);
   if (toDate) params.set("to", toDate);
+  if (category) params.set("category", category);
   const query = params.toString();
   return apiRequest<CardAnalysis>(`${path}${query ? `?${query}` : ""}`, {token});
 }
