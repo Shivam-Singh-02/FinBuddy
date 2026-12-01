@@ -903,6 +903,7 @@ body { background: #f4f7f7; }
 .breakdown-row strong { color: #293f48; white-space: nowrap; }
 .breakdown-track { height: 6px; margin-top: 7px; background: #edf2f1; border-radius: 10px; overflow: hidden; }
 .breakdown-track span { display: block; height: 100%; border-radius: inherit; background: #168b79; }
+.breakdown-row.is-credit .breakdown-track span { background: #4b9d70; }
 .card-comparison .comparison-list { display: grid; }
 .comparison-list > a { display: flex; align-items: center; gap: 12px; padding: 13px 4px; border-top: 1px solid #edf0f1; text-decoration: none; color: #3b515a; }
 .comparison-list > a:first-child { border-top: 0; }

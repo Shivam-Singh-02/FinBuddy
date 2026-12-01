@@ -48,8 +48,8 @@ async def create_card(payload: CreditCardCreate, user=Depends(get_current_user))
 
 
 @router.get("/analysis", response_model=CreditCardAnalysisResponse)
-async def overall_analysis(from_date: date | None = Query(default=None, alias="from"), to_date: date | None = Query(default=None, alias="to"), user=Depends(get_current_user)):
-    return await _analysis(user["_id"], None, from_date, to_date)
+async def overall_analysis(from_date: date | None = Query(default=None, alias="from"), to_date: date | None = Query(default=None, alias="to"), category: str | None = Query(default=None), user=Depends(get_current_user)):
+    return await _analysis(user["_id"], None, from_date, to_date, category)
 
 
 @router.post("/statements/import", status_code=201)
@@ -192,12 +192,12 @@ async def update_transaction_category(card_id: str, transaction_id: str, payload
 
 
 @router.get("/{card_id}/analysis", response_model=CreditCardAnalysisResponse)
-async def card_analysis(card_id: str, from_date: date | None = Query(default=None, alias="from"), to_date: date | None = Query(default=None, alias="to"), user=Depends(get_current_user)):
+async def card_analysis(card_id: str, from_date: date | None = Query(default=None, alias="from"), to_date: date | None = Query(default=None, alias="to"), category: str | None = Query(default=None), user=Depends(get_current_user)):
     await _owned_card(card_id, user["_id"])
-    return await _analysis(user["_id"], ObjectId(card_id), from_date, to_date)
+    return await _analysis(user["_id"], ObjectId(card_id), from_date, to_date, category)
 
 
-async def _analysis(user_id: ObjectId, card_id: ObjectId | None, from_date: date | None, to_date: date | None):
+async def _analysis(user_id: ObjectId, card_id: ObjectId | None, from_date: date | None, to_date: date | None, category_filter: str | None = None):
     query = {"user_id": user_id}
     if card_id is not None:
         query["card_id"] = card_id
@@ -211,11 +211,23 @@ async def _analysis(user_id: ObjectId, card_id: ObjectId | None, from_date: date
             txns.append({**item, "transaction_id": item.get("transaction_id") or f"legacy_{doc['_id']}_{index}", "card_id": str(doc["card_id"]), "transaction_date": day})
     cats, merchants, months, per_card_spend, per_card_count = defaultdict(float), defaultdict(float), defaultdict(float), defaultdict(float), defaultdict(int)
     for item in txns:
-        if item.get("transaction_type") == "purchase":
-            cats[item["category"]] += item["amount"]
-            merchants[item.get("merchant") or item["description"]] += item["amount"]
-            months[item["transaction_date"].strftime("%Y-%m")] += item["amount"]
-            per_card_spend[item["card_id"]] += item["amount"]
-            per_card_count[item["card_id"]] += 1
-    purchases = [x for x in txns if x.get("transaction_type") == "purchase"]
-    return {"period_start": from_date or (min((x["transaction_date"] for x in txns), default=None)), "period_end": to_date or (max((x["transaction_date"] for x in txns), default=None)), "total_spend": round(sum(x["amount"] for x in purchases), 2), "refunds": round(sum(x["amount"] for x in txns if x.get("transaction_type") == "refund"), 2), "fees": round(sum(x["amount"] for x in txns if x.get("transaction_type") == "fee"), 2), "transaction_count": len(txns), "category_totals": [{"category": k, "total": round(v, 2)} for k, v in sorted(cats.items(), key=lambda i: -i[1])], "monthly_trend": [{"month": k, "total": round(v, 2)} for k, v in sorted(months.items())], "top_merchants": [{"merchant": k, "total": round(v, 2)} for k, v in sorted(merchants.items(), key=lambda i: -i[1])[:10]], "card_totals": [{"card_id": k, "total_spend": round(v, 2), "transaction_count": per_card_count[k]} for k, v in sorted(per_card_spend.items(), key=lambda i: -i[1])], "recent_transactions": sorted(txns, key=lambda x: x["transaction_date"], reverse=True)[:50]}
+        amount = abs(float(item["amount"]))
+        month = item["transaction_date"].strftime("%Y-%m")
+        card = item["card_id"]
+        if item.get("category", "").casefold() == "income":
+            cats["Income"] -= amount
+            months[month] -= amount
+            per_card_spend[card] -= amount
+        elif item.get("transaction_type") == "purchase":
+            cats[item["category"]] += amount
+            merchants[item.get("merchant") or item["description"]] += amount
+            months[month] += amount
+            per_card_spend[card] += amount
+            per_card_count[card] += 1
+    purchases = [x for x in txns if x.get("transaction_type") == "purchase" and x.get("category", "").casefold() != "income"]
+    income = sum(abs(float(x["amount"])) for x in txns if x.get("category", "").casefold() == "income")
+    matching_transactions = txns
+    if category_filter:
+        matching_transactions = [x for x in txns if x.get("category", "").casefold() == category_filter.casefold()]
+    sorted_transactions = sorted(matching_transactions, key=lambda x: x["transaction_date"], reverse=True)
+    return {"period_start": from_date or (min((x["transaction_date"] for x in txns), default=None)), "period_end": to_date or (max((x["transaction_date"] for x in txns), default=None)), "total_spend": round(sum(x["amount"] for x in purchases) - income, 2), "refunds": round(sum(x["amount"] for x in txns if x.get("transaction_type") == "refund"), 2), "fees": round(sum(x["amount"] for x in txns if x.get("transaction_type") == "fee"), 2), "transaction_count": len(txns), "category_totals": [{"category": k, "total": round(v, 2)} for k, v in sorted(cats.items(), key=lambda i: abs(i[1]), reverse=True)], "monthly_trend": [{"month": k, "total": round(v, 2)} for k, v in sorted(months.items())], "top_merchants": [{"merchant": k, "total": round(v, 2)} for k, v in sorted(merchants.items(), key=lambda i: -i[1])[:10]], "card_totals": [{"card_id": k, "total_spend": round(v, 2), "transaction_count": per_card_count[k]} for k, v in sorted(per_card_spend.items(), key=lambda i: -i[1])], "recent_transactions": sorted_transactions if category_filter else sorted_transactions[:50]}
